@@ -24,8 +24,9 @@ On the one development Mac (M4 Pro, 24 GB, macOS 27.0.1), with the defaults `too
 **Next work, ranked across the round-16 workers** (details and evidence in `d3d12_metal/STATUS.md`):
 1. Wired memory: name the one-second jumps (`GTA6RT_METAL_WIRED_JUMPS`, added 2026-12-02, not yet run), then evict
    unused title texture copies (needs a GPU use stamp in the bindless lookup), the fmix32 table rebuild (-80..-160 MiB).
-   Footprint: pipeline-state views no longer carry their descriptions (2026-12-02, about -100 MiB expected, not run);
-   the shader libraries the store never frees (~1.4 GiB for ~1,760) are the larger lever, plan in `d3d12_metal/STATUS.md`.
+   Footprint: pipeline-state views no longer carry their descriptions (2026-12-02, about -100 MiB expected), and shader
+   libraries unused for 60 s are dropped and made again at their next use (`GTA6RT_METAL_LIBRARY_IDLE_S`); neither run
+   yet, A/B in `d3d12_metal/STATUS.md`.
 2. Depth-stencil UAV planes (316 + 1 UAVs asked, none written today): implemented opt-in
    (`GTA6RT_METAL_DEPTH_UAV_PLANES=1`), never measured; A/B in `d3d12_metal/STATUS.md`, 2026-12-02 section.
 3. The band / town-loss fault: upstream of the G-buffer (culling inputs); the G-buffer check in every run catches the

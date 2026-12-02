@@ -1,6 +1,6 @@
 # port/d3d12_metal status (round 7)
 
-## 2026-12-02, off-Mac session (2): pipeline-state views ~1.2 KiB smaller each (~100 MiB of the footprint); the shader libraries are the next lever
+## 2026-12-02, off-Mac session (2): pipeline-state views ~1.2 KiB smaller each (~100 MiB of the footprint); shader libraries dropped while unused
 
 Unbuilt, as the section below: written without a Mac.
 
@@ -15,17 +15,29 @@ Unbuilt, as the section below: written without a Mac.
   and 25,450 deserialized: about 80-95 k views, so about **-100 MiB** of footprint from the landing prompt on. Not
   wired memory. To check: the `[rt] gpu-memory sizes` line now ends with `pipeline states N, of them with descriptions
   M`; footprint at the landing prompt against the previous binary (5,390-5,425 MiB at 45 s in the cache worker's runs).
-- **Not done, the larger lever:** Metal libraries, not pipelines, hold the pipeline memory (STATUS-cache.md: 1,758
-  metallibs loaded cost +1,388 MiB of footprint, about twice their size on disk; releasing a built pipeline returns
-  nothing). `MetalShaders::by_path_` keeps every library it loads for the whole run, each `PipelineState` keeps its two
-  in `libraries_`, and port/metal's pipelines keep raw `ShaderLibrary*` in their `desc_` and use them after the first
-  build (the rect-list wrapper at a first rect-list draw, `build_rect`; D24 fragment variants). Freeing a library once
-  every pipeline of it is built needs: (1) port/metal pipelines not to touch `desc_` libraries once ready, or to hold
-  them by `shared_ptr` while a later variant can still be asked for; (2) the store to hold `weak_ptr`s and reload a
-  library on demand (it is file-backed: a reload is a file read and `newLibraryWithData`); (3) `PipelineState` to drop
-  `libraries_` when its pipeline (and rect variant, if any) is ready. Measure first how much a released `MTLLibrary`
-  returns once its pipelines are built (an offline probe like `cache/tools/lib_footprint.mm`): Metal may keep the
-  function code alive inside the pipeline, in which case this saves nothing.
+- **Shader libraries are dropped while unused (default, `GTA6RT_METAL_LIBRARY_IDLE_S=60`; 0 keeps them).** Metal
+  libraries, not pipelines, held the pipeline memory when this was measured (STATUS-cache.md: 1,758 metallibs +1,388
+  MiB of footprint; releasing a built pipeline returns nothing), and `MetalShaders::by_path_` keeps every library it
+  loads. Since round 15 a library's bytes are a read-only file mapping (lib_data_probe: +1.2 MiB of footprint for 800
+  libraries instead of +145), so what a loaded `MTLLibrary` still costs is Metal's own: possibly part of the ~1 GiB of
+  Metal allocated "outside every backend category" (pipeline code and "their libraries' GPU part", round 15). Not
+  measured: whether dropping a library whose pipelines are built returns any of it.
+  - How (port/metal only; the layer and the store are unchanged): `MetalLibrary` keeps its metallib `dispatch_data`
+    and the time of its last `mtl()`. Every 5 s a sweeper on the memory-guard queue (`start_library_sweeper`,
+    `sweep_idle_libraries`) drops the `id<MTLLibrary>` of each library with bytes unused for that long; the object
+    stays, so every `ShaderLibrary*` in a pipeline description stays valid, and the next `mtl()` makes the library
+    again from the same bytes (`newLibraryWithData`, milliseconds). A pipeline already built does not need its library
+    (Metal pipeline states are self-contained); one being built holds its own reference (ARC) until it is done.
+    Libraries from MSL source (the store's rows with `.msl`, rect / D24 wrappers) are never dropped: they would
+    compile again. Everything else (`source()`, `bytes()`) is untouched.
+  - Report every 30 s: `[metal] shader libraries t=..s: N live (M with metallib bytes), R resident; dropped D after
+    60 s unused, made again A (refused F); Metal allocated .. MiB, footprint .. MiB`.
+  - Checked here (Linux, the extracted code with C++ stand-ins for the Metal calls): 8 threads asking for 50 libraries
+    while the sweeper dropped them every millisecond: 6.0 M requests, 4,582 drops and remakes, never a null or wrong
+    library; an idle sweep drops every library with bytes and keeps the MSL one; the registry empties on destruction.
+  - **To measure:** same binary, `GTA6RT_METAL_LIBRARY_IDLE_S=0` against the default, two runs a leg: Metal allocated,
+    footprint and machine wired at world+30 and at the hand-over, the frame time around the hand-over (made-again
+    libraries at first uses), and the census line's "made again". If dropping returns nothing, set the default to 0.
 - **Unmeasured switch worth one A/B:** `GTA6RT_METAL_REPLACED_RELEASE_S=30` releases image entries replaced over 30 s
   ago (their views keep old textures alive); the `[rt] gpu-memory replaced` line says how many MiB "textures they
   alone keep" hold. Off by default because it was never run.

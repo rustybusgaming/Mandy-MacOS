@@ -7,6 +7,10 @@
   (`MetalQueue::plane_scratch`, grown to the largest copy, `internal` ledger) with `gta6rt_depth_to_unorm16` /
   `gta6rt_unorm16_to_depth` between the blits for float depth <-> R16_UNORM. Used by d3d12_metal's depth-stencil UAV
   planes (`GTA6RT_METAL_DEPTH_UAV_PLANES=1`); refusals log `copy_plane refused:` (8 at most).
+- **Idle shader libraries dropped** (`mtl_pipeline.mm` `MetalLibrary::sweep` / `sweep_idle_libraries`,
+  `mtl_memory.mm` `start_library_sweeper`; `GTA6RT_METAL_LIBRARY_IDLE_S`, default 60, 0: kept): a library made from
+  metallib bytes keeps them (`set_data`) and drops its `MTLLibrary` after that long without an `mtl()`; the next
+  `mtl()` makes it again from the bytes. The object and its `source()` / `bytes()` stay. A census line every 30 s.
 - **Wired jumps** (`mtl_memory.mm`, `GTA6RT_METAL_WIRED_JUMPS=MiB`, off by default): the memory guard's 4 Hz tick
   prints a line for each rise of machine wired memory by MiB or more within a second, with the change of the footprint,
   `currentAllocatedSize` and its uncategorised part, the backend categories, pipelines created / compiled, buffers by

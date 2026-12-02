@@ -268,26 +268,41 @@ private:
 class MetalLibrary final : public gpu::ShaderLibrary {
 public:
     MetalLibrary(MetalDevice* device, id<MTLLibrary> library, std::string source, double seconds, MslOptions options);
+    ~MetalLibrary() override;
     std::vector<std::string> function_names() const override;
     const std::string& source() const override { return source_; }
     double compile_seconds() const override { return seconds_; }
-    // Compiles a deferred library (once, on whichever thread asks first); nil and an error if it fails.
+    // Compiles a deferred library (once, on whichever thread asks first), or makes a dropped one again from its metallib
+    // bytes; nil and an error if it fails.
     id<MTLLibrary> mtl(std::string* error = nullptr);
     bool deferred_pending() const { return !library_ && error_.empty(); }
     // Size of what the device compiler is given (metallib bytes, else MSL text): the compile queue's cost estimate.
     void set_bytes(std::size_t n) { bytes_ = n; }
     std::size_t bytes() const { return bytes_ ? bytes_ : source_.size(); }
+    // The metallib's bytes (a read-only file mapping, create_library_metallib). A library that has them can be dropped
+    // while unused (sweep_idle_libraries) and is made again from them at its next mtl(). Pipelines already built from
+    // it do not need it; one being built holds its own reference (ARC) until it is done.
+    void set_data(dispatch_data_t data);
+    // Under the library's lock: drops the Metal library when it has bytes and was not used for idle_ms. Returns flags:
+    // 1 resident (after), 2 has bytes, 4 dropped now.
+    unsigned sweep(std::int64_t now_ms, std::int64_t idle_ms);
 
 private:
     std::size_t bytes_ = 0;
     MetalDevice* device_;
     std::mutex mutex_;
     id<MTLLibrary> library_;
+    dispatch_data_t data_ = nil;
+    std::int64_t last_use_ms_ = 0;
     std::string source_;
     double seconds_;
     MslOptions options_;
     std::string error_;
 };
+
+// GTA6RT_METAL_LIBRARY_IDLE_S (default 60, 0: never): every shader library with metallib bytes is dropped after that
+// many seconds unused and made again at its next use; report: a census line now and then. mtl_pipeline.mm.
+void sweep_idle_libraries(MetalDevice* device, std::int64_t idle_ms, bool report);
 
 struct StagePlan {
     int push_index = -1;
@@ -968,6 +983,8 @@ private:
     dispatch_queue_t pressure_queue_ = nullptr;
     dispatch_source_t machine_guard_ = nullptr;
     void start_machine_guard();
+    dispatch_source_t library_sweeper_ = nullptr;
+    void start_library_sweeper();
 };
 
 double now_seconds();

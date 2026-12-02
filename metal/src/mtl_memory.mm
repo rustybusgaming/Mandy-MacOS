@@ -54,6 +54,30 @@ void MetalDevice::start_pressure_source() {
     });
     dispatch_resume(src);
     start_machine_guard();
+    start_library_sweeper();
+}
+
+// GTA6RT_METAL_LIBRARY_IDLE_S (default 60; 0: libraries are kept, as before): every 5 s, shader libraries made from
+// metallib bytes and unused for that long are dropped (sweep_idle_libraries, mtl_pipeline.mm); a census line every 30 s.
+// A pipeline built from a library does not need it any more; the next pipeline that does makes it again from the same
+// bytes (a read-only file mapping), which takes milliseconds.
+void MetalDevice::start_library_sweeper() {
+    const char* v = std::getenv("GTA6RT_METAL_LIBRARY_IDLE_S");
+    const double idle_s = v && *v ? std::atof(v) : 60.0;
+    if (idle_s <= 0 || !pressure_queue_) return;
+    library_sweeper_ = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, pressure_queue_);
+    if (!library_sweeper_) return;
+    dispatch_source_set_timer(library_sweeper_, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), 5 * NSEC_PER_SEC,
+                              NSEC_PER_SEC);
+    MetalDevice* self = this;
+    const std::int64_t idle_ms = std::int64_t(idle_s * 1000.0);
+    __block unsigned ticks = 0;
+    dispatch_source_set_event_handler(library_sweeper_, ^{
+      sweep_idle_libraries(self, idle_ms, ++ticks % 6 == 0);
+    });
+    dispatch_resume(library_sweeper_);
+    std::fprintf(stderr, "[metal] shader libraries unused for %.0f s are dropped and made again at their next use "
+                         "(GTA6RT_METAL_LIBRARY_IDLE_S; 0 keeps them)\n", idle_s);
 }
 
 namespace {
