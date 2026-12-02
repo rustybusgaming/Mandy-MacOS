@@ -56,9 +56,10 @@ ninja -C build/<module>-arm64  -j3 [target]
 - **Per-module build trees:** each worker uses `build/<module>-<arch>`. Never build in another module's tree.
 - **Configuring a subset:** `-DGTA6RT_MODULES="os;isa"` adds only those module dirs (compat and portable are
   always added; host only with all modules). List your module's dependencies too (INTERFACES.md link graph).
-- **Parallelism:** at most `-j3` on a shared machine. `tools/setup.sh` on a machine of its own picks its job count
-  from the cores and memory (`--jobs auto`, `tools/setup/jobs.sh`); the tools it drives accept up to 64 jobs
-  (`prepare_shaders` 16), and `shaderc_msl/tools/batch.py` follows the RAM governor's `--jobs-file`. Compiling for x86_64 runs the native arm64 clang; only running
+- **Parallelism:** at most `-j3` on a shared machine. `tools/setup.sh` on a machine of its own runs up to one job per
+  core in the shader store and holds its processes under a memory budget (`--max-ram`, `tools/setup/jobs.sh`); the
+  tools it drives accept up to 64 jobs (`prepare_shaders` 16), and `shaderc_msl/tools/batch.py` follows the RAM
+  governor's `--jobs-file`. Compiling for x86_64 runs the native arm64 clang; only running
   x86_64 binaries goes through Rosetta.
 - **Running x86_64 binaries:** one at a time, always under a timeout. Many parallel Rosetta processes have wedged new
   x86_64 processes; if one hangs before main, wait a few minutes and retry instead of starting more.

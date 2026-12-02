@@ -11,8 +11,10 @@
 #                   The overlays, tiers and the fmix32 rebuild are the ones d3d12_metal/tools/default_overlays.txt
 #                   names (the list the game reads at start); the last stage checks that each one exists.
 #   --tier-from DIR build the pipeline tier from a run's archive directory (its pcache-manifest.txt) instead
-#   --jobs N|auto   compile jobs (default auto: from the cores and memory, at least 3; tools/setup/jobs.sh). While
-#                   the store builds, a governor lowers the count when memory runs short (SETUP_RAM_GOVERNOR=0: off)
+#   --jobs N|auto   compile jobs (default auto: up to the cores for the shader store, held under --max-ram by a
+#                   governor; the other stages as many as --max-ram holds at 1.5 GiB a job; tools/setup/jobs.sh)
+#   --max-ram GIB   memory setup's processes may use together (default a third of the Mac's, at least 4 GiB);
+#                   SETUP_RAM_GOVERNOR=0 turns the governor off
 #   --only A,B      run only these stages, even if done; --from A: A and every later stage
 #   --redo          run the selected stages even if done
 #   --dry-run       print each stage, its state, its measured time and disk cost here, and its commands
@@ -59,7 +61,7 @@ rehash|about 1 h 40 min at 3 jobs (libraries 49 min + pipelines 52 min, estimate
 defaults-check|under 1 s|0|M
 config|under 1 s|0|M'
 
-usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-64}"; }
+usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-64}"; }
 
 package=""; exe=""; data=""; lists=""; tier_from=""; jobs=auto; only=""; from=""; redo=0; dry=0; sample=0
 while [ $# -gt 0 ]; do
@@ -70,6 +72,7 @@ while [ $# -gt 0 ]; do
         --lists) lists="$2"; shift ;;
         --tier-from) tier_from="$2"; shift ;;
         --jobs) jobs="$2"; shift ;;
+        --max-ram) export SETUP_MAX_RAM_GIB="$2"; shift ;;
         --only) only="$2"; shift ;;
         --from) from="$2"; shift ;;
         --redo) redo=1 ;;
@@ -81,22 +84,25 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-jobs_how="--jobs $jobs"
+case "${SETUP_MAX_RAM_GIB:-4}" in ''|*[!0-9]*|0) echo "setup.sh: --max-ram takes whole GiB, 1 or more" >&2; exit 64 ;; esac
+budget_gib=$(setup_ram_budget_gib)
 if [ "$jobs" = auto ]; then
     jobs=$(setup_auto_jobs)
     setup_auto_jobs >/dev/null  # again in this shell, for SETUP_AUTO_WHY
-    jobs_how="auto: $SETUP_AUTO_WHY"
+    sjobs=$(setup_static_jobs "$jobs")
+    jobs_how="auto: $SETUP_AUTO_WHY; $sjobs for the other stages at ${SETUP_JOB_GIB:-1.5} GiB a job in $budget_gib GiB"
+else
+    case "$jobs" in ''|*[!0-9]*) echo "setup.sh: --jobs takes a number or auto" >&2; exit 64 ;; esac
+    [ "$jobs" -ge 1 ] && [ "$jobs" -le 64 ] || { echo "setup.sh: --jobs must be 1-64 or auto" >&2; exit 64; }
+    sjobs=$jobs
+    jobs_how="--jobs $jobs"
 fi
-case "$jobs" in ''|*[!0-9]*) echo "setup.sh: --jobs takes a number or auto" >&2; exit 64 ;; esac
-[ "$jobs" -ge 1 ] && [ "$jobs" -le 64 ] || { echo "setup.sh: --jobs must be 1-64 or auto" >&2; exit 64; }
-mem_gib=$(setup_mem_gib)
-# Per tool: the corpus translator was measured at 6 jobs on 24 GB (kept to that under 32 GiB); the stages that ran 2
-# jobs take up to 4; pipeline prebuilds (prepare_shaders, Metal's compile service) up to 8; the C++ builds twice the
-# jobs up to 3 jobs, then the jobs.
-cjobs=$jobs; [ "$mem_gib" -lt 32 ] && [ "$cjobs" -gt 6 ] && cjobs=6
-side=$jobs; [ "$side" -gt 4 ] && side=4
-pjobs=$jobs; [ "$pjobs" -gt 8 ] && pjobs=8
-bjobs=$jobs; [ "$bjobs" -le 3 ] && bjobs=$((jobs * 2))
+# jobs: the shader store (batch.py follows the governor). sjobs: every stage the governor cannot steer. Per tool: the
+# stages that ran 2 jobs take up to 4, pipeline prebuilds (prepare_shaders, Metal's compile service) up to 8.
+cjobs=$sjobs
+side=$sjobs; [ "$side" -gt 4 ] && side=4
+pjobs=$sjobs; [ "$pjobs" -gt 8 ] && pjobs=8
+bjobs=$sjobs
 abspath() { (cd "$(dirname "$1")" 2>/dev/null && echo "$(pwd)/$(basename "$1")"); }
 [ -n "$package" ] && package="$(abspath "$package")"
 [ -n "$exe" ] && exe="$(abspath "$exe")"
@@ -346,7 +352,7 @@ EOF
 }
 
 st_store_fit() {
-    run "$py" -I "$S/mesh_fit.py" --spirv-dir "$spirv" --pairs "$store/pipelines/pairs.json" --out "$store/mesh" --jobs "$jobs"
+    run "$py" -I "$S/mesh_fit.py" --spirv-dir "$spirv" --pairs "$store/pipelines/pairs.json" --out "$store/mesh" --jobs "$sjobs"
 }
 
 extra_dirs() {
@@ -360,10 +366,13 @@ extra_dirs() {
 # shader. Stopped when the stage ends or setup exits.
 governor_pid=""
 start_governor() {
-    [ "$dry" = 1 ] && { note "RAM governor: $state/jobs-now, $jobs jobs at most, fewer while memory is short (SETUP_RAM_GOVERNOR=0: off)"; return 0; }
-    echo "$jobs" >"$state/jobs-now"
-    [ "${SETUP_RAM_GOVERNOR:-1}" = 0 ] && return 0
-    setup_ram_governor "$state/jobs-now" "$jobs" "$state/setup.log" &
+    [ "$dry" = 1 ] && { note "RAM governor: $state/jobs-now, up to $jobs jobs while setup's processes use under $budget_gib GiB (SETUP_RAM_GOVERNOR=0: off)"; return 0; }
+    if [ "${SETUP_RAM_GOVERNOR:-1}" = 0 ]; then
+        echo "$sjobs" >"$state/jobs-now"
+        return 0
+    fi
+    echo "$sjobs" >"$state/jobs-now"
+    setup_ram_governor "$state/jobs-now" "$jobs" "$$" "$((budget_gib * 1024))" "$state/setup.log" &
     governor_pid=$!
 }
 stop_governor() {
@@ -576,7 +585,7 @@ st_ov_csov() {
     link_out wired2-x86_64
     run mkdir -p "$w/cs300" "$w/csov"
     run env GTA6RT_METAL_DEFAULTS="$(base_defaults)" "$py" -I "$S/overlay_names.py" resolve "$w/cs300" "$i" --stages cs
-    run env WIRED2_PASSES=int_helpers_noinline "$py" -I "$S/wired2_rebuild.py" build "$w/cs300" --jobs "$jobs"
+    run env WIRED2_PASSES=int_helpers_noinline "$py" -I "$S/wired2_rebuild.py" build "$w/cs300" --jobs "$sjobs"
     run env WIRED2_PASSES=int_helpers_noinline "$py" -I "$S/wired2_rebuild.py" overlay "$w/cs300"
     local parts=()
     if [ -n "$m" ]; then
@@ -635,7 +644,7 @@ st_ov_edni() {
     link_out edni-x86_64
     run mkdir -p "$w/ni"
     run "$py" -I "$S/overlay_names.py" stack "$w/ni" "${parts[@]}" --stages ps
-    run env WIRED2_PASSES=hash_noinline "$py" -I "$S/wired2_rebuild.py" build "$w/ni" --jobs "$jobs"
+    run env WIRED2_PASSES=hash_noinline "$py" -I "$S/wired2_rebuild.py" build "$w/ni" --jobs "$sjobs"
     run env WIRED2_PASSES=hash_noinline "$py" -I "$S/wired2_rebuild.py" overlay "$w/ni"
     run "$py" -I "$S/overlay_names.py" merge "$w/overlay.tsv" "$w/ni/overlay.tsv" "${parts[@]}"
 }
@@ -687,7 +696,7 @@ st_rehash() {
     [ "$dry" = 1 ] || [ -f "$port/build/pc7/arch-world/pcache-tier.txt" ] || { skip "no world tier (stage tier) to take the shader names from"; return 0; }
     link_out "$(basename "$(dirname "$o")")"
     note "every library of the overlays above rebuilt with fnv1a_fmix32 lookups into $(dirname "$o"); its tier: $(manifest_paths fmix32-tier | tail -1)"
-    run env REHASH_JOBS="$jobs" REHASH_PREPARE_JOBS="$pjobs" REHASH_PREPARE="$prep" "$D/rehash_world.sh" "$(dirname "$o")"
+    run env REHASH_JOBS="$sjobs" REHASH_PREPARE_JOBS="$pjobs" REHASH_PREPARE="$prep" "$D/rehash_world.sh" "$(dirname "$o")"
 }
 
 st_defaults_check() {
@@ -742,10 +751,12 @@ if [ "$dry" = 1 ]; then
     say "setup.sh --dry-run: $port"
     say "  package $package; executable $exe"
     say "  data $data$([ "$data" != "$port/build" ] && echo " (build/ moves to $data/build and becomes a link)"); lists ${lists:-none}$([ "$sample" -gt 0 ] && echo "; sample $sample")"
-    say "  jobs $jobs ($jobs_how); corpus $cjobs, side overlays $side, pipeline prebuilds $pjobs, C++ builds $bjobs"
+    say "  memory: setup's processes held under $budget_gib GiB (--max-ram) during the shader store; jobs $jobs ($jobs_how)"
+    say "  per stage: shader store up to $jobs, corpus $cjobs, side overlays $side, pipeline prebuilds $pjobs, C++ builds $bjobs"
     say "  stage times below: measured on an M4 Pro, 24 GB, macOS 27.0.1 at 3 jobs (M = measured, I = inferred); total"
     say "  about 10-12 h and 32 GiB at 3 jobs. Compile stages scale with jobs (measured linear to 4, inferred beyond): at"
-    say "  $jobs jobs the store's 70,500 job-seconds take about $((70500 / jobs / 60)) min of the 5 h it takes at 3"
+    say "  $jobs jobs the store's 70,500 job-seconds would take $((70500 / jobs / 60)) min with ideal scaling (5 h at 3), plus"
+    say "  the time the governor holds jobs back while a large shader compiles"
 fi
 for s in $STAGES; do
     selected "$s" || continue

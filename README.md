@@ -93,14 +93,15 @@ jobs: 10-12 hours and about 32 GiB on an M4 Pro, partly measured, partly estimat
 stopped and started again: finished stages are skipped and the long ones resume. `--data DIR` puts the large outputs
 on another disk. Your game files are only read, never copied.
 
-The number of compile jobs is chosen from your Mac (`--jobs auto`, the default): its cores, and its memory at 1.5 GiB
-a job after 12 GiB kept for macOS and the largest shader. A 24 GB M4 Pro gets 8 jobs, which should bring the shader
-store from about 5 h to about 2.5 h (the compile stages scaled linearly to 4 jobs where measured; beyond 4 is not yet
-measured). While the store builds, a governor watches the free-memory figure `memory_pressure` reports and runs fewer
-jobs when it drops under 15% (one under 8%), adding them back as memory frees; its changes go to
-`build/setup/setup.log` as `[ram]` lines. `--jobs N` sets the count yourself, `SETUP_RAM_GOVERNOR=0` turns the
-governor off, and `SETUP_JOB_GIB` / `SETUP_RESERVE_GIB` change the memory budget. `--dry-run` prints the count it
-would use and why.
+Setup keeps its own memory under a budget, a third of your Mac's by default (8 GiB on 24 GB; `--max-ram GIB` sets it),
+and runs as many compile jobs as fit in it. Most shaders compile in about 80 MB, a few need 1-6 GB. So during the
+shader store (the 5 h stage) up to one job per core runs (12 on a 14-core M4 Pro). A governor measures what setup's
+processes use every 2 s, holds new jobs back while they are over the budget or the Mac is short of memory, and adds
+them back when they are under 60% of it; its changes go to `build/setup/setup.log` as `[ram]` lines. The other
+stages, which cannot be steered while they run, get as many jobs as the budget holds at 1.5 GiB each (5 on 24 GB).
+That should bring the store from about 5 h to about 2 h (scaling was measured to 4 jobs; beyond that it is an
+estimate). `--jobs N` sets the count for every stage yourself, `SETUP_RAM_GOVERNOR=0` turns the governor off, and
+`--dry-run` prints the budget and the jobs it would use.
 
 Some overlays and the pipeline cache are built from lists of shader names and pipelines recorded while the game ran
 (`--lists DIR`). Those lists come from the game and are not in this repository. Without them setup builds the base
