@@ -160,7 +160,9 @@ run() {
 note() { [ "$dry" = 1 ] && echo "    # $*" || echo "  $*"; }
 list() { [ -n "$lists" ] && [ -s "$lists/$1" ] && echo "$lists/$1"; }
 cost() { echo "$COSTS" | awk -F'|' -v s="$1" '$1 == s {print "time " $2 "; disk " $3 " (" $4 ")"}'; }
-free_gib() { df -k "$1" | awk 'NR == 2 {print int($4 / 1048576)}'; }
+# The nearest existing directory at or above $1 (a dry run on a fresh clone has no build/ yet).
+existing_dir() { local d="$1"; while [ ! -d "$d" ] && [ "$d" != / ] && [ -n "$d" ]; do d="$(dirname "$d")"; done; echo "${d:-/}"; }
+free_gib() { df -k "$(existing_dir "$1")" | awk 'NR == 2 {print int($4 / 1048576)}'; }
 
 link_out() { :; }
 
@@ -217,8 +219,8 @@ st_preflight() {
     chk "the game executable ($exe)" '[ -n "$exe" ] && [ -f "$exe" ]'
     chk "shaderc_msl/tools/soft_f64.metal (needed by the store build; gitignored in older checkouts)" '[ -f "$S/soft_f64.metal" ]'
     local fg; fg=$(free_gib "$data")
-    say "  free on $(df -k "$data" | awk 'NR == 2 {print $NF}'): $fg GiB (setup writes about 32 GiB; keep some free besides)"
-    [ "$fg" -lt 40 ] && { say "  MISSING disk: under 40 GiB free"; bad=1; }
+    say "  free on $(df -k "$(existing_dir "$data")" | awk 'NR == 2 {print $NF}'): ${fg:-?} GiB (setup writes about 32 GiB; keep some free besides)"
+    [ "${fg:-0}" -lt 40 ] && { say "  MISSING disk: under 40 GiB free"; bad=1; }
     if [ -n "$lists" ]; then
         say "  lists: $lists ($(ls "$lists"/*.names 2>/dev/null | wc -l | tr -d ' ') name lists$([ -f "$lists/world-tier.txt" ] && echo ', world tier list'))"
     else
