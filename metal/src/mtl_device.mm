@@ -263,6 +263,7 @@ MetalDevice::MetalDevice(id<MTLDevice> device, const DeviceOptions& options) : d
 
 MetalDevice::~MetalDevice() {
     if (machine_guard_) dispatch_source_cancel(machine_guard_);
+    if (library_sweeper_) dispatch_source_cancel(library_sweeper_);
     if (pressure_source_) dispatch_source_cancel(pressure_source_);
     collect_retired(true);
 }
@@ -918,6 +919,7 @@ std::unique_ptr<gpu::ShaderLibrary> MetalDevice::create_library_metallib(std::sp
     }
     auto out = std::make_unique<MetalLibrary>(this, lib, std::string(), now_seconds() - t0, MslOptions{});
     out->set_bytes(bytes.size());
+    out->set_data(data);  // a file mapping (clean pages, no footprint) or the copy Metal holds anyway
     return out;
 }
 

@@ -133,8 +133,8 @@ def main():
     ap.add_argument("--descriptor-hash", choices=("fnv1a", "fnv1a_fmix32"), default="fnv1a",
                     help="bindless descriptor table hash the modules probe with (the runtime reads it from the index)")
     a = ap.parse_args()
-    if a.jobs > 3:
-        ap.error("at most 3 jobs on this machine")
+    if not 1 <= a.jobs <= 64:
+        ap.error("--jobs must be 1-64")
     out = os.path.abspath(a.out)
     os.makedirs(out, exist_ok=True)
     logf = open(os.path.join(out, "build_corpus.log"), "a")

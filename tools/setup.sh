@@ -11,7 +11,10 @@
 #                   The overlays, tiers and the fmix32 rebuild are the ones d3d12_metal/tools/default_overlays.txt
 #                   names (the list the game reads at start); the last stage checks that each one exists.
 #   --tier-from DIR build the pipeline tier from a run's archive directory (its pcache-manifest.txt) instead
-#   --jobs N        compile jobs, 1-3 (default 3)
+#   --jobs N|auto   compile jobs (default auto: up to the cores for the shader store, held under --max-ram by a
+#                   governor; the other stages as many as --max-ram holds at 1.5 GiB a job; tools/setup/jobs.sh)
+#   --max-ram GIB   memory setup's processes may use together (default a third of the Mac's, at least 4 GiB);
+#                   SETUP_RAM_GOVERNOR=0 turns the governor off
 #   --only A,B      run only these stages, even if done; --from A: A and every later stage
 #   --redo          run the selected stages even if done
 #   --dry-run       print each stage, its state, its measured time and disk cost here, and its commands
@@ -25,6 +28,8 @@ state="$port/build/setup"
 T="$port/shaders_vk/translator/tools"
 S="$port/shaderc_msl/tools"
 D="$port/d3d12_metal/tools"
+# shellcheck source=setup/jobs.sh
+. "$here/setup/jobs.sh"
 
 STAGES="preflight binaries corpus bcpack store-pairs store-fit store-batch store-routes ov-mspeed ov-rectvs ov-mop ov-tmem ov-mcc ov-overrides ov-uintps ov-psni ov-csov ov-sstruct ov-a64 ov-ednk ov-edni catalog tier rehash defaults-check config"
 
@@ -56,9 +61,9 @@ rehash|about 1 h 40 min at 3 jobs (libraries 49 min + pipelines 52 min, estimate
 defaults-check|under 1 s|0|M
 config|under 1 s|0|M'
 
-usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-64}"; }
+usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-64}"; }
 
-package=""; exe=""; data=""; lists=""; tier_from=""; jobs=3; only=""; from=""; redo=0; dry=0; sample=0
+package=""; exe=""; data=""; lists=""; tier_from=""; jobs=auto; only=""; from=""; redo=0; dry=0; sample=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --package) package="$2"; shift ;;
@@ -67,6 +72,7 @@ while [ $# -gt 0 ]; do
         --lists) lists="$2"; shift ;;
         --tier-from) tier_from="$2"; shift ;;
         --jobs) jobs="$2"; shift ;;
+        --max-ram) export SETUP_MAX_RAM_GIB="$2"; shift ;;
         --only) only="$2"; shift ;;
         --from) from="$2"; shift ;;
         --redo) redo=1 ;;
@@ -78,7 +84,25 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-case "$jobs" in 1|2|3) ;; *) echo "setup.sh: --jobs must be 1, 2 or 3" >&2; exit 64 ;; esac
+case "${SETUP_MAX_RAM_GIB:-4}" in ''|*[!0-9]*|0) echo "setup.sh: --max-ram takes whole GiB, 1 or more" >&2; exit 64 ;; esac
+budget_gib=$(setup_ram_budget_gib)
+if [ "$jobs" = auto ]; then
+    jobs=$(setup_auto_jobs)
+    setup_auto_jobs >/dev/null  # again in this shell, for SETUP_AUTO_WHY
+    sjobs=$(setup_static_jobs "$jobs")
+    jobs_how="auto: $SETUP_AUTO_WHY; $sjobs for the other stages at ${SETUP_JOB_GIB:-1.5} GiB a job in $budget_gib GiB"
+else
+    case "$jobs" in ''|*[!0-9]*) echo "setup.sh: --jobs takes a number or auto" >&2; exit 64 ;; esac
+    [ "$jobs" -ge 1 ] && [ "$jobs" -le 64 ] || { echo "setup.sh: --jobs must be 1-64 or auto" >&2; exit 64; }
+    sjobs=$jobs
+    jobs_how="--jobs $jobs"
+fi
+# jobs: the shader store (batch.py follows the governor). sjobs: every stage the governor cannot steer. Per tool: the
+# stages that ran 2 jobs take up to 4, pipeline prebuilds (prepare_shaders, Metal's compile service) up to 8.
+cjobs=$sjobs
+side=$sjobs; [ "$side" -gt 4 ] && side=4
+pjobs=$sjobs; [ "$pjobs" -gt 8 ] && pjobs=8
+bjobs=$sjobs
 abspath() { (cd "$(dirname "$1")" 2>/dev/null && echo "$(pwd)/$(basename "$1")"); }
 [ -n "$package" ] && package="$(abspath "$package")"
 [ -n "$exe" ] && exe="$(abspath "$exe")"
@@ -205,10 +229,10 @@ st_preflight() {
 }
 
 st_binaries() {
-    run env BUILD_PLAY_JOBS="$((jobs * 2))" "$D/build_play.sh"
+    run env BUILD_PLAY_JOBS="$bjobs" "$D/build_play.sh"
     run cmake -S "$port/d3d12_metal/cache" -B "$port/build/setup-cache-x86_64" -G Ninja -DCMAKE_OSX_ARCHITECTURES=x86_64 \
         -DCMAKE_BUILD_TYPE=RelWithDebInfo
-    run ninja -C "$port/build/setup-cache-x86_64" -j "$((jobs * 2))" prepare_shaders
+    run ninja -C "$port/build/setup-cache-x86_64" -j "$bjobs" prepare_shaders
     run cmake -S "$port/shaderc_msl" -B "$port/build/setup-shaderc_msl-arm64" -G Ninja -DCMAKE_OSX_ARCHITECTURES=arm64 \
         -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGTA6RT_SHADERC_MSL_TESTS=OFF
     run ninja -C "$port/build/setup-shaderc_msl-arm64" shaderc_msl_probe shaderc_msl_mesh_run
@@ -280,8 +304,8 @@ st_corpus() {
                 "$dx/index.json" "$(sample_names)" "$state/sample-carve.json"
         fi
         run "$py" -I "$T/fssm_unpack.py" "$dx" --carve-index "$state/sample-carve.json"
-        run "$py" -I "$T/shader_disasm.py" "$dx/fssm" --unpack-index "$dx/fssm_index.json" --out "$dx/disasm" --mcpu gfx1013 --jobs "$jobs"
-        run "$py" -I "$port/shaders_vk/tools/build_corpus.py" --work "$work" --out "$spirv" --parts main --names "$(sample_names)" --no-apple --jobs "$jobs"
+        run "$py" -I "$T/shader_disasm.py" "$dx/fssm" --unpack-index "$dx/fssm_index.json" --out "$dx/disasm" --mcpu gfx1013 --jobs "$cjobs"
+        run "$py" -I "$port/shaders_vk/tools/build_corpus.py" --work "$work" --out "$spirv" --parts main --names "$(sample_names)" --no-apple --jobs "$cjobs"
         if [ "$dry" = 0 ]; then
             "$py" -I -c 'import json,sys; i=json.load(open(sys.argv[1])); n=[l.strip() for l in open(sys.argv[2]) if l.strip() in i]; open(sys.argv[2],"w").write("\n".join(n)+"\n"); print("sample: %d shaders translated" % len(n))' \
                 "$spirv/index.json" "$(sample_names)"
@@ -294,7 +318,7 @@ st_corpus() {
         return
     fi
     run env LLVM_MC="$llvm_mc" "$py" -I "$port/shaders_vk/translator/make_game.py" --game "$corpus/game" --out "$corpus/out" \
-        --work "$work" --stages check,shaders --jobs "$jobs" --no-tui
+        --work "$work" --stages check,shaders --jobs "$cjobs" --no-tui
 }
 
 st_bcpack() {
@@ -328,7 +352,7 @@ EOF
 }
 
 st_store_fit() {
-    run "$py" -I "$S/mesh_fit.py" --spirv-dir "$spirv" --pairs "$store/pipelines/pairs.json" --out "$store/mesh" --jobs "$jobs"
+    run "$py" -I "$S/mesh_fit.py" --spirv-dir "$spirv" --pairs "$store/pipelines/pairs.json" --out "$store/mesh" --jobs "$sjobs"
 }
 
 extra_dirs() {
@@ -338,13 +362,36 @@ extra_dirs() {
     echo "$out"
 }
 
+# The RAM governor (tools/setup/jobs.sh) for the stage that runs longest: batch.py re-reads the jobs file after every
+# shader. Stopped when the stage ends or setup exits.
+governor_pid=""
+start_governor() {
+    [ "$dry" = 1 ] && { note "RAM governor: $state/jobs-now, up to $jobs jobs while setup's processes use under $budget_gib GiB (SETUP_RAM_GOVERNOR=0: off)"; return 0; }
+    if [ "${SETUP_RAM_GOVERNOR:-1}" = 0 ]; then
+        echo "$sjobs" >"$state/jobs-now"
+        return 0
+    fi
+    echo "$sjobs" >"$state/jobs-now"
+    setup_ram_governor "$state/jobs-now" "$jobs" "$$" "$((budget_gib * 1024))" "$state/setup.log" &
+    governor_pid=$!
+}
+stop_governor() {
+    [ -n "$governor_pid" ] && kill "$governor_pid" 2>/dev/null
+    governor_pid=""
+}
+trap stop_governor EXIT
+
 st_store_batch() {
     local extra; extra="$(extra_dirs)"
+    start_governor
     if [ "$sample" -gt 0 ]; then
-        run "$py" -I "$S/batch.py" --spirv-dir "$spirv" --build "$store" --jobs "$jobs" --extra-dirs "$extra" --names-file "$(sample_names)"
+        run "$py" -I "$S/batch.py" --spirv-dir "$spirv" --build "$store" --jobs "$jobs" --jobs-file "$state/jobs-now" \
+            --extra-dirs "$extra" --names-file "$(sample_names)"
     else
-        run "$py" -I "$S/batch.py" --spirv-dir "$spirv" --build "$store" --jobs "$jobs" --extra-dirs "$extra" --fast-resume
+        run "$py" -I "$S/batch.py" --spirv-dir "$spirv" --build "$store" --jobs "$jobs" --jobs-file "$state/jobs-now" \
+            --extra-dirs "$extra" --fast-resume
     fi
+    stop_governor
 }
 
 st_store_routes() {
@@ -388,7 +435,7 @@ st_ov_mspeed() {
     local f; f="$(names_for mspeed.names ms)" || { skip "no mspeed.names in --lists"; return 0; }
     link_out mspeed-x86_64
     run mkdir -p "$port/build/mspeed-x86_64/ov"
-    run "$py" -I "$S/mspeed_overlay.py" "$port/build/mspeed-x86_64/ov" --names-file "$f" --jobs 2
+    run "$py" -I "$S/mspeed_overlay.py" "$port/build/mspeed-x86_64/ov" --names-file "$f" --jobs "$side"
     run "$py" -I "$here/setup/overlay_root.py" "$port/build/mspeed-x86_64/ov/overlay.tsv" "$port/build/mspeed-x86_64/overlay.tsv"
 }
 
@@ -403,7 +450,7 @@ st_ov_mop() {
     local f; f="$(names_for mop.names ms)" || { skip "no mop.names in --lists"; return 0; }
     link_out gpass-x86_64
     run mkdir -p "$port/build/gpass-x86_64/mop"
-    run "$py" -I "$S/mesh_out_private.py" "$port/build/gpass-x86_64/mop" --force --list "$f" --jobs 2
+    run "$py" -I "$S/mesh_out_private.py" "$port/build/gpass-x86_64/mop" --force --list "$f" --jobs "$side"
 }
 
 st_ov_tmem() {
@@ -433,11 +480,11 @@ st_ov_mcc() {
     run mkdir -p "$port/build/mcc-x86_64"
     local f
     if f="$(names_for mcc.names ms)"; then
-        run "$py" -I "$S/mesh_out_private.py" "$port/build/mcc-x86_64" --list "$f" --jobs 2
+        run "$py" -I "$S/mesh_out_private.py" "$port/build/mcc-x86_64" --list "$f" --jobs "$side"
     elif [ "$sample" -gt 0 ]; then
-        run "$py" -I "$S/mesh_out_private.py" "$port/build/mcc-x86_64" --scan --jobs 2
+        run "$py" -I "$S/mesh_out_private.py" "$port/build/mcc-x86_64" --scan --jobs "$side"
     else
-        run "$py" -I "$S/mesh_out_private.py" "$port/build/mcc-x86_64" --scan --jobs 2
+        run "$py" -I "$S/mesh_out_private.py" "$port/build/mcc-x86_64" --scan --jobs "$side"
     fi
 }
 
@@ -449,7 +496,7 @@ st_ov_overrides() {
     p="$(names_for overrides-pack.names ms)" || p=""
     s="$(names_for overrides-split.names)" || s=""
     if [ -z "$p$s" ]; then
-        run "$py" -I "$D/mesh_tg_pack.py" "$tg" --scan --jobs 2
+        run "$py" -I "$D/mesh_tg_pack.py" "$tg" --scan --jobs "$side"
     else
         if [ -n "$s" ] && [ "$dry" = 0 ]; then
             awk -F'\t' 'NR == FNR {w[$1] = 1; next} !/^#/ && ($1 in w) {print $1 "\t" $11}' "$s" "$store/runs/main/manifest.tsv" >"$state/overrides-split.routes"
@@ -465,8 +512,8 @@ st_ov_overrides() {
             pack_names=("<overrides-pack.names + overrides-split.names already split64 in the store>")
             split_names=("<overrides-split.names that are hw in the store>")
         fi
-        [ "${#pack_names[@]}" -gt 0 ] && run "$py" -I "$D/mesh_tg_pack.py" "$tg" --force --jobs 2 "${pack_names[@]}"
-        [ "${#split_names[@]}" -gt 0 ] && run "$py" -I "$D/mesh_tg_pack.py" "$tg" --split --jobs 2 "${split_names[@]}"
+        [ "${#pack_names[@]}" -gt 0 ] && run "$py" -I "$D/mesh_tg_pack.py" "$tg" --force --jobs "$side" "${pack_names[@]}"
+        [ "${#split_names[@]}" -gt 0 ] && run "$py" -I "$D/mesh_tg_pack.py" "$tg" --split --jobs "$side" "${split_names[@]}"
     fi
     run "$py" -I "$D/msl_overlay.py" "$tg/manifest.tsv" "$port/build/d3d12_metal-msl-overrides"
 }
@@ -482,10 +529,10 @@ st_ov_uintps() {
     run "$py" -I "$S/output_variants.py" scan --spirv-dir "$spirv" --base "$store/runs/main/manifest.tsv" --out "$u" "${tierlist[@]}"
     if [ -n "$a" ]; then
         run "$py" -I "$S/output_variants.py" build --spirv-dir "$spirv" --base "$store/runs/main/manifest.tsv" --out "$u" \
-            --names "$f" --also "$a" --jobs 2
+            --names "$f" --also "$a" --jobs "$side"
     else
         run "$py" -I "$S/output_variants.py" build --spirv-dir "$spirv" --base "$store/runs/main/manifest.tsv" --out "$u" \
-            --names "$f" --jobs 2
+            --names "$f" --jobs "$side"
     fi
 }
 
@@ -527,7 +574,7 @@ st_ov_psni() {
     link_out wired2-x86_64
     run mkdir -p "$w"
     run env GTA6RT_METAL_DEFAULTS="$(base_defaults)" "$py" -I "$S/overlay_names.py" resolve "$w" "$f" --stages ps
-    run env WIRED2_PASSES=hash_noinline "$py" -I "$S/wired2_rebuild.py" build "$w" --jobs 2
+    run env WIRED2_PASSES=hash_noinline "$py" -I "$S/wired2_rebuild.py" build "$w" --jobs "$side"
     run env WIRED2_PASSES=hash_noinline "$py" -I "$S/wired2_rebuild.py" overlay "$w"
 }
 
@@ -538,13 +585,13 @@ st_ov_csov() {
     link_out wired2-x86_64
     run mkdir -p "$w/cs300" "$w/csov"
     run env GTA6RT_METAL_DEFAULTS="$(base_defaults)" "$py" -I "$S/overlay_names.py" resolve "$w/cs300" "$i" --stages cs
-    run env WIRED2_PASSES=int_helpers_noinline "$py" -I "$S/wired2_rebuild.py" build "$w/cs300" --jobs "$jobs"
+    run env WIRED2_PASSES=int_helpers_noinline "$py" -I "$S/wired2_rebuild.py" build "$w/cs300" --jobs "$sjobs"
     run env WIRED2_PASSES=int_helpers_noinline "$py" -I "$S/wired2_rebuild.py" overlay "$w/cs300"
     local parts=()
     if [ -n "$m" ]; then
         run mkdir -p "$w/cssc"
         run env GTA6RT_METAL_DEFAULTS="$(base_defaults)" "$py" -I "$S/overlay_names.py" resolve "$w/cssc" "$m" --stages cs
-        run env WIRED2_PASSES=int_helpers_noinline WIRED2_RECIPE_OPTS=merge_typed_reads "$py" -I "$S/wired2_rebuild.py" build "$w/cssc" --jobs 2
+        run env WIRED2_PASSES=int_helpers_noinline WIRED2_RECIPE_OPTS=merge_typed_reads "$py" -I "$S/wired2_rebuild.py" build "$w/cssc" --jobs "$side"
         run env WIRED2_PASSES=int_helpers_noinline WIRED2_RECIPE_OPTS=merge_typed_reads "$py" -I "$S/wired2_rebuild.py" overlay "$w/cssc"
         parts+=("$w/cssc/overlay.tsv")
     fi
@@ -577,7 +624,7 @@ st_ov_a64() {
     run mkdir -p "$w/a64"
     while IFS= read -r n; do names+=("$n"); done < <(names_args "$f")
     run "$py" -I "$S/sstruct.py" spv "$w/spv-a64" "${names[@]}" --flags=--image-atomic64
-    run "$py" -I "$S/speckle_msl.py" rows "$w/a64" --spv "$w/spv-a64" --atomic64 --names-file "$f" --jobs 2
+    run "$py" -I "$S/speckle_msl.py" rows "$w/a64" --spv "$w/spv-a64" --atomic64 --names-file "$f" --jobs "$side"
 }
 
 st_ov_ednk() {
@@ -585,7 +632,7 @@ st_ov_ednk() {
     f="$(names_for ednk.names ps)" || { skip "no ednk.names in --lists"; return 0; }
     link_out stencil-x86_64
     run mkdir -p "$w/ednk"
-    run "$py" -I "$S/speckle_msl.py" rows "$w/ednk" --early-depth --names-file "$f" --jobs 2
+    run "$py" -I "$S/speckle_msl.py" rows "$w/ednk" --early-depth --names-file "$f" --jobs "$side"
 }
 
 st_ov_edni() {
@@ -597,7 +644,7 @@ st_ov_edni() {
     link_out edni-x86_64
     run mkdir -p "$w/ni"
     run "$py" -I "$S/overlay_names.py" stack "$w/ni" "${parts[@]}" --stages ps
-    run env WIRED2_PASSES=hash_noinline "$py" -I "$S/wired2_rebuild.py" build "$w/ni" --jobs "$jobs"
+    run env WIRED2_PASSES=hash_noinline "$py" -I "$S/wired2_rebuild.py" build "$w/ni" --jobs "$sjobs"
     run env WIRED2_PASSES=hash_noinline "$py" -I "$S/wired2_rebuild.py" overlay "$w/ni"
     run "$py" -I "$S/overlay_names.py" merge "$w/overlay.tsv" "$w/ni/overlay.tsv" "${parts[@]}"
 }
@@ -637,7 +684,7 @@ print("sample tier: %d pipelines" % sum(1 for l in lines if not l.startswith("#"
 EOF
         m="$state/sample-tier.txt"
     fi
-    run "$prep" --manifest "$m" --catalog "$port/build/pc7/catalog-setup.tsv" --archive-dir "$a" --jobs "$jobs" --title-jobs 1
+    run "$prep" --manifest "$m" --catalog "$port/build/pc7/catalog-setup.tsv" --archive-dir "$a" --jobs "$pjobs" --title-jobs 1
     run cp "$m" "$a/pcache-tier.txt"
     note "the catalog has every overlay of the defaults manifest, so this tier holds the pipelines its other tier lines add in a workspace"
 }
@@ -649,7 +696,7 @@ st_rehash() {
     [ "$dry" = 1 ] || [ -f "$port/build/pc7/arch-world/pcache-tier.txt" ] || { skip "no world tier (stage tier) to take the shader names from"; return 0; }
     link_out "$(basename "$(dirname "$o")")"
     note "every library of the overlays above rebuilt with fnv1a_fmix32 lookups into $(dirname "$o"); its tier: $(manifest_paths fmix32-tier | tail -1)"
-    run env REHASH_JOBS="$jobs" REHASH_PREPARE="$prep" "$D/rehash_world.sh" "$(dirname "$o")"
+    run env REHASH_JOBS="$sjobs" REHASH_PREPARE_JOBS="$pjobs" REHASH_PREPARE="$prep" "$D/rehash_world.sh" "$(dirname "$o")"
 }
 
 st_defaults_check() {
@@ -703,8 +750,13 @@ fi
 if [ "$dry" = 1 ]; then
     say "setup.sh --dry-run: $port"
     say "  package $package; executable $exe"
-    say "  data $data$([ "$data" != "$port/build" ] && echo " (build/ moves to $data/build and becomes a link)"); lists ${lists:-none}; jobs $jobs$([ "$sample" -gt 0 ] && echo "; sample $sample")"
-    say "  measured on an M4 Pro, 24 GB, macOS 27.0.1 (M = measured, I = inferred); total about 10-12 h and 32 GiB"
+    say "  data $data$([ "$data" != "$port/build" ] && echo " (build/ moves to $data/build and becomes a link)"); lists ${lists:-none}$([ "$sample" -gt 0 ] && echo "; sample $sample")"
+    say "  memory: setup's processes held under $budget_gib GiB (--max-ram) during the shader store; jobs $jobs ($jobs_how)"
+    say "  per stage: shader store up to $jobs, corpus $cjobs, side overlays $side, pipeline prebuilds $pjobs, C++ builds $bjobs"
+    say "  stage times below: measured on an M4 Pro, 24 GB, macOS 27.0.1 at 3 jobs (M = measured, I = inferred); total"
+    say "  about 10-12 h and 32 GiB at 3 jobs. Compile stages scale with jobs (measured linear to 4, inferred beyond): at"
+    say "  $jobs jobs the store's 70,500 job-seconds would take $((70500 / jobs / 60)) min with ideal scaling (5 h at 3), plus"
+    say "  the time the governor holds jobs back while a large shader compiles"
 fi
 for s in $STAGES; do
     selected "$s" || continue

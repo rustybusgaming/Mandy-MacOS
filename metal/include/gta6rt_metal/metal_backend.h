@@ -2,6 +2,7 @@
 
 #include "gta6rt_metal/gpu.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -73,5 +74,13 @@ std::uint64_t encoder_resource_uses(gpu::Device* device);
 // Diagnostics: live buffers outside heaps by label (MiB and count, resident or not, largest first), and Metal's
 // allocated size that no backend category holds (pipeline code, libraries, encoder memory).
 std::string memory_detail(gpu::Device* device, unsigned max_labels = 12);
+
+// Diagnostics for GTA6RT_METAL_WIRED_JUMPS=MiB (the memory guard, mtl_memory.mm): byte counts the layer above keeps
+// (its own memory ledger by category), up to wired_jump_probe_max of them; each wired-jump line gives their change over
+// the second. The probe runs on the backend's memory-guard queue 4 times a second, so it must only read atomics; the
+// names must outlive the device. Null removes it. False for a device of another backend.
+inline constexpr std::size_t wired_jump_probe_max = 16;
+using WiredJumpProbe = std::size_t (*)(const char* names[], std::int64_t bytes[], std::size_t max);
+bool set_wired_jump_probe(gpu::Device* device, WiredJumpProbe probe);
 
 }  // namespace gta6rt::metal

@@ -1,6 +1,7 @@
 #include "mtl_internal.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -333,14 +334,98 @@ bool parse_limit(const std::string& text, PipelineLimit& out) {
 
 // ---- libraries ----
 
+namespace {
+// Every live MetalLibrary, for sweep_idle_libraries. Never destroyed (libraries can outlive the device at exit).
+// Lock order: the registry's mutex, then a library's.
+struct LibraryRegistry {
+    std::mutex mutex;
+    std::unordered_set<MetalLibrary*> live;
+    std::atomic<std::uint64_t> dropped{0}, reloaded{0}, reload_failed{0};
+};
+LibraryRegistry& library_registry() {
+    static auto* r = new LibraryRegistry;
+    return *r;
+}
+std::int64_t steady_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
 MetalLibrary::MetalLibrary(MetalDevice* device, id<MTLLibrary> library, std::string source, double seconds,
                            MslOptions options)
-    : device_(device), library_(library), source_(std::move(source)), seconds_(seconds), options_(options) {
+    : device_(device), library_(library), last_use_ms_(steady_ms()), source_(std::move(source)), seconds_(seconds),
+      options_(options) {
     options_.label = nullptr;
+    auto& reg = library_registry();
+    std::lock_guard lock(reg.mutex);
+    reg.live.insert(this);
+}
+
+MetalLibrary::~MetalLibrary() {
+    auto& reg = library_registry();
+    std::lock_guard lock(reg.mutex);
+    reg.live.erase(this);
+}
+
+void MetalLibrary::set_data(dispatch_data_t data) {
+    std::lock_guard lock(mutex_);
+    data_ = data;
+}
+
+unsigned MetalLibrary::sweep(std::int64_t now_ms, std::int64_t idle_ms) {
+    std::lock_guard lock(mutex_);
+    unsigned flags = data_ ? 2u : 0u;
+    if (library_ && data_ && idle_ms > 0 && now_ms - last_use_ms_ >= idle_ms) {
+        library_ = nil;
+        flags |= 4u;
+    }
+    if (library_) flags |= 1u;
+    return flags;
+}
+
+void sweep_idle_libraries(MetalDevice* device, std::int64_t idle_ms, bool report) {
+    auto& reg = library_registry();
+    const std::int64_t now = steady_ms();
+    std::uint64_t live = 0, with_bytes = 0, resident = 0, dropped_now = 0;
+    {
+        std::lock_guard lock(reg.mutex);
+        for (MetalLibrary* l : reg.live) {
+            const unsigned f = l->sweep(now, idle_ms);
+            ++live;
+            with_bytes += (f & 2u) ? 1 : 0;
+            resident += (f & 1u) ? 1 : 0;
+            dropped_now += (f & 4u) ? 1 : 0;
+        }
+    }
+    reg.dropped += dropped_now;
+    if (!report) return;
+    const MemoryBudget b = device->memory_budget();
+    std::fprintf(stderr, "[metal] shader libraries t=%.0fs: %llu live (%llu with metallib bytes), %llu resident; dropped %llu "
+                         "after %.0f s unused, made again %llu (refused %llu); Metal allocated %.0f MiB, footprint %.0f MiB\n",
+                 now_seconds(), (unsigned long long)live, (unsigned long long)with_bytes, (unsigned long long)resident,
+                 (unsigned long long)reg.dropped.load(), double(idle_ms) / 1000.0, (unsigned long long)reg.reloaded.load(),
+                 (unsigned long long)reg.reload_failed.load(), double(b.device_allocated) / 1048576.0,
+                 double(b.process_footprint) / 1048576.0);
 }
 
 id<MTLLibrary> MetalLibrary::mtl(std::string* error) {
     std::lock_guard lock(mutex_);
+    last_use_ms_ = steady_ms();
+    if (!library_ && data_) {
+        // Dropped while unused (sweep): the same metallib bytes again. A pipeline built from the old library keeps
+        // working; one being built from it holds it until it is done.
+        NSError* err = nil;
+        library_ = [device_->mtl() newLibraryWithData:data_ error:&err];
+        auto& reg = library_registry();
+        if (library_) {
+            reg.reloaded++;
+        } else {
+            reg.reload_failed++;
+            if (error_.empty())
+                error_ = std::string("metallib made again and refused: ") +
+                         (err ? err.localizedDescription.UTF8String : "no error text");
+        }
+    }
     if (!library_ && error_.empty()) {
         double secs = 0;
         library_ = device_->compile_msl(source_, options_.language_major, options_.language_minor, options_.fast_math,

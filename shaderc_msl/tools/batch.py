@@ -180,13 +180,14 @@ def main():
                                                            "logs", "*.log"))
     ap.add_argument("--names-file", default="", help="only these shader names, one per line, in file order")
     ap.add_argument("--jobs-file", default="", help="file holding the number of jobs to run now (1..--jobs), "
-                    "re-read after every shader")
+                    "re-read after every shader (tools/setup.sh's RAM governor writes it)")
     ap.add_argument("--huge-mb", type=float, default=6.0, help="SPIR-V size from which a shader runs alone in its "
                     "class: at most one such shader is in flight (the other slots take normal shaders)")
     ap.add_argument("--fast-resume", action="store_true", help="skip shaders already in this run's results by name "
                     "(default: recompute each key and let the content-addressed cache skip unchanged ones)")
     a = ap.parse_args()
-    jobs = max(1, min(a.jobs, 3))
+    # At most 64; the shared development machine ran 3 (tools/setup.sh picks the count from the cores and memory).
+    jobs = max(1, min(a.jobs, 64))
     index = load_index(a.spirv_dir, a.extra_dirs)
     pairs_p = os.path.join(a.build, "pipelines", "pairs.json")
     pairs = json.load(open(pairs_p)) if os.path.exists(pairs_p) else None

@@ -7,7 +7,7 @@
 // While a gta6rt runs, at most --title-jobs compiles start (default 0: it waits; STATUS-cache.md has the measurement).
 //
 //   prepare_shaders [--manifest F]... [--specs F]... [--archive-dir D] [--catalog M] [--phases a,b] [--limit N]
-//                   [--sample N --seed S] [--jobs J<=3] [--flush-every S] [--report F] [--fresh] [--hold]
+//                   [--sample N --seed S] [--jobs J<=16] [--flush-every S] [--report F] [--fresh] [--hold]
 //                   [--shard-mb M] [--title-jobs N] [--order manifest|file] [--dry-run]
 
 #include "pcache.h"
@@ -153,8 +153,8 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    if (jobs < 1 || jobs > 3) {
-        std::fprintf(stderr, "--jobs must be 1..3 (at most 3 Metal compiler processes on this machine)\n");
+    if (jobs < 1 || jobs > 16) {
+        std::fprintf(stderr, "--jobs must be 1..16 (Metal compiler processes; 3 on the shared development machine)\n");
         return 2;
     }
     if (manifests.empty() && specs.empty()) manifests.push_back(archive_dir + "/pcache-manifest.txt");

@@ -19,9 +19,9 @@ Experimental. On the one Mac it has been run on, the native Metal path reaches g
 | Lit world on screen, HUD, the game hands over control | Working, with visual faults |
 | Keyboard and controller input in the world | Working |
 | Audio | Working |
-| Frame rate in the world | About 2 frames/s (1.8-3) |
+| Frame rate in the world | About 2-3.5 frames/s (2.2-2.8 before the game hands over control, 3.2-3.6 after) |
 | Run length | Runs end 1-3 minutes into the world, stopped by the memory guards (below) |
-| Visual faults | Speckled surfaces, black minimap, dark and pale blocks, missing parts of the frame for the first seconds |
+| Visual faults | A band at one screen row and fewer buildings in some runs, black minimap, dark and pale blocks, missing parts of the frame for the first seconds |
 | Vulkan path (MoltenVK) | Boots and loads; does not draw the world |
 | Apple silicon without Rosetta (embedded FEXCore) | Reaches the game's `WinMain` only |
 
@@ -88,10 +88,20 @@ tools/setup.sh --package /path/to/package --exe /path/to/game.exe
 
 It runs, in order: a check of the tools above, the binaries, shader extraction and translation (about 3 h, 22 GiB),
 the Metal shader store (about 5 h, 5.4 GiB), the overlays (about 1 h, 1 GiB), the world pipeline cache (1.5-3 h,
-3.1 GiB, specific to your Mac and macOS build), and a small config file for the launcher. Expect 10-12 hours and
-about 32 GiB on an M4 Pro; the times are partly measured, partly estimated (the dry run says which). It can be
+3.1 GiB, specific to your Mac and macOS build), and a small config file for the launcher. Those times are at 3 compile
+jobs: 10-12 hours and about 32 GiB on an M4 Pro, partly measured, partly estimated (the dry run says which). It can be
 stopped and started again: finished stages are skipped and the long ones resume. `--data DIR` puts the large outputs
 on another disk. Your game files are only read, never copied.
+
+Setup keeps its own memory under a budget, a third of your Mac's by default (8 GiB on 24 GB; `--max-ram GIB` sets it),
+and runs as many compile jobs as fit in it. Most shaders compile in about 80 MB, a few need 1-6 GB. So during the
+shader store (the 5 h stage) up to one job per core runs (12 on a 14-core M4 Pro). A governor measures what setup's
+processes use every 2 s, holds new jobs back while they are over the budget or the Mac is short of memory, and adds
+them back when they are under 60% of it; its changes go to `build/setup/setup.log` as `[ram]` lines. The other
+stages, which cannot be steered while they run, get as many jobs as the budget holds at 1.5 GiB each (5 on 24 GB).
+That should bring the store from about 5 h to about 2 h (scaling was measured to 4 jobs; beyond that it is an
+estimate). `--jobs N` sets the count for every stage yourself, `SETUP_RAM_GOVERNOR=0` turns the governor off, and
+`--dry-run` prints the budget and the jobs it would use.
 
 Some overlays and the pipeline cache are built from lists of shader names and pipelines recorded while the game ran
 (`--lists DIR`). Those lists come from the game and are not in this repository. Without them setup builds the base
