@@ -1,5 +1,35 @@
 # port/d3d12_metal status (round 7)
 
+## 2026-12-02, off-Mac session (2): pipeline-state views ~1.2 KiB smaller each (~100 MiB of the footprint); the shader libraries are the next lever
+
+Unbuilt, as the section below: written without a Mac.
+
+- **What changed (default):** `PipelineState` kept its three pipeline descriptions (render, mesh, compute: 1,160 bytes
+  with libstdc++, about the same with libc++) and its build mutex inline. They now live in a `BuildState` made by the
+  first `build()` call (`std::call_once`), which only the paths that build a Metal pipeline make: `create_graphics_impl`,
+  `create_compute_impl`, `ensure_built`, `ensure_rect`, `probe_report`. The views `shared_native_graphics` hands out
+  for the console's derived and deserialized pipeline states never call it: they forward to their owner
+  (`native_owner_`). Measured here with port/metal's `gpu.h` types: 1,200 bytes inline before, 16 after; owners add
+  the 1,200 on the heap. The local lock named `build` in `probe_report` is now `build_lock`.
+- **Expected (I):** the ten-c census had 109,114 live pipeline states at 2,048 bytes (213 MiB of malloc), 56,088 derived
+  and 25,450 deserialized: about 80-95 k views, so about **-100 MiB** of footprint from the landing prompt on. Not
+  wired memory. To check: the `[rt] gpu-memory sizes` line now ends with `pipeline states N, of them with descriptions
+  M`; footprint at the landing prompt against the previous binary (5,390-5,425 MiB at 45 s in the cache worker's runs).
+- **Not done, the larger lever:** Metal libraries, not pipelines, hold the pipeline memory (STATUS-cache.md: 1,758
+  metallibs loaded cost +1,388 MiB of footprint, about twice their size on disk; releasing a built pipeline returns
+  nothing). `MetalShaders::by_path_` keeps every library it loads for the whole run, each `PipelineState` keeps its two
+  in `libraries_`, and port/metal's pipelines keep raw `ShaderLibrary*` in their `desc_` and use them after the first
+  build (the rect-list wrapper at a first rect-list draw, `build_rect`; D24 fragment variants). Freeing a library once
+  every pipeline of it is built needs: (1) port/metal pipelines not to touch `desc_` libraries once ready, or to hold
+  them by `shared_ptr` while a later variant can still be asked for; (2) the store to hold `weak_ptr`s and reload a
+  library on demand (it is file-backed: a reload is a file read and `newLibraryWithData`); (3) `PipelineState` to drop
+  `libraries_` when its pipeline (and rect variant, if any) is ready. Measure first how much a released `MTLLibrary`
+  returns once its pipelines are built (an offline probe like `cache/tools/lib_footprint.mm`): Metal may keep the
+  function code alive inside the pipeline, in which case this saves nothing.
+- **Unmeasured switch worth one A/B:** `GTA6RT_METAL_REPLACED_RELEASE_S=30` releases image entries replaced over 30 s
+  ago (their views keep old textures alive); the `[rt] gpu-memory replaced` line says how many MiB "textures they
+  alone keep" hold. Off by default because it was never run.
+
 ## 2026-12-02, off-Mac session: depth-stencil UAV planes documented, reviewed and unit-tested; a wired-jump log; nothing run
 
 Written in a Linux container without a Mac, the title or a GPU: **no binary was built and nothing was run.** The `.mm`
