@@ -19,9 +19,9 @@ Experimental. On the one Mac it has been run on, the native Metal path reaches g
 | Lit world on screen, HUD, the game hands over control | Working, with visual faults |
 | Keyboard and controller input in the world | Working |
 | Audio | Working |
-| Frame rate in the world | About 2 frames/s (1.8-3) |
+| Frame rate in the world | About 2-3.5 frames/s (2.2-2.8 before the game hands over control, 3.2-3.6 after) |
 | Run length | Runs end 1-3 minutes into the world, stopped by the memory guards (below) |
-| Visual faults | Speckled surfaces, black minimap, dark and pale blocks, missing parts of the frame for the first seconds |
+| Visual faults | A band at one screen row and fewer buildings in some runs, black minimap, dark and pale blocks, missing parts of the frame for the first seconds |
 | Vulkan path (MoltenVK) | Boots and loads; does not draw the world |
 | Apple silicon without Rosetta (embedded FEXCore) | Reaches the game's `WinMain` only |
 

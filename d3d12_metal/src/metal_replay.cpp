@@ -4,6 +4,7 @@
 
 #include "metal_formats.h"
 #include "metal_context.h"
+#include "depth_uav_planes.h"
 #include "metal_rt_alias.h"
 #include "present_dump.h"
 #include "gfx10_descriptors.h"
@@ -259,24 +260,17 @@ private:
         uav_in_legacy, uav_out_legacy, uav_in_enhanced, uav_out_enhanced, uav_copied_in, uav_copied_out, uav_copied_bytes,
         uav_no_plane, uav_no_depth, uav_undefined_in, uav_common_access, uav_off_in, uav_off_out, uav_no_span
     };
-    struct DepthSpan {
-        std::uint32_t first = 0, count = 0;
-        unsigned planes = 0;
-    };
+    using DepthSpan = depth_uav_planes::Span;
     // A subresource index (all_subresources: every one) of a depth-stencil texture: its mip-0 layers and planes.
     DepthSpan depth_span(ResourceId id, std::uint32_t index) {
-        if (index == all_subresources) return {0, ~0u, 3u};
+        if (index == all_subresources) return depth_uav_planes::span_of_index(index, 1, 1);
         const MetalBinding* b = binding(id, false);
-        const std::uint32_t mips = b ? std::max(1u, b->mip_levels) : 1u, layers = b ? std::max(1u, b->array_layers) : 1u;
-        if (index % mips) return {};
-        return {(index / mips) % layers, 1u, 1u << std::min(1u, index / (mips * layers))};
+        return depth_uav_planes::span_of_index(index, b ? b->mip_levels : 1u, b ? b->array_layers : 1u);
     }
     DepthSpan depth_span(ResourceId id, const BarrierSubresourceRange& r) {
         if (!r.mip_count) return depth_span(id, r.index_or_first_mip);
-        if (r.index_or_first_mip) return {};
-        DepthSpan s{r.first_layer, r.layer_count, 0u};
-        for (std::uint32_t p = r.first_plane; p < 2 && p < r.first_plane + r.plane_count; ++p) s.planes |= 1u << p;
-        return s;
+        return depth_uav_planes::span_of_mips(r.index_or_first_mip, r.first_layer, r.layer_count, r.first_plane,
+                                              r.plane_count);
     }
     // The planes a UAV of a depth-stencil texture writes (depth_uav_lookup) hold its depth / stencil only while it is
     // in UNORDERED_ACCESS: copied in at the transition into it (when its contents are defined) and out at the one out.
@@ -304,13 +298,13 @@ private:
                 depth_uav_note(uav_no_depth, 1);
                 continue;
             }
-            const std::uint32_t layers = std::max(1u, d->array_layers);
-            if (span.first >= layers) continue;
+            const std::uint32_t layer_count = depth_uav_planes::copy_layers(span, d->array_layers);
+            if (!layer_count) continue;
             gpu::PlaneCopy k;
             k.depth = d->texture;
             k.colour = plane->texture;
             k.first_layer = span.first;
-            k.layer_count = std::min(span.count, layers - span.first);
+            k.layer_count = layer_count;
             k.kind = gpu::PlaneCopyKind(kinds[p]);
             k.to_colour = in;
             out_.copy_plane(k);

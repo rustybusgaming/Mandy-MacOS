@@ -3,8 +3,12 @@
 #include <mach/mach.h>
 #include <malloc/malloc.h>
 
+#include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
+#include <tuple>
 #include <unistd.h>
 
 namespace gta6rt::metal {
@@ -79,16 +83,165 @@ void malloc_zone_trace(std::uint64_t wired_mb, std::uint64_t compressor_mb, std:
                  now_seconds(), double(in_use) / 1048576.0, text.c_str(), (unsigned long long)wired_mb,
                  (unsigned long long)compressor_mb, (unsigned long long)compressions);
 }
+
+// GTA6RT_METAL_WIRED_JUMPS=MiB: at each 4 Hz tick of the memory guard, when the machine's wired memory rose by MiB or
+// more against the tick one second earlier, one line naming what grew over that second: the process footprint, Metal's
+// currentAllocatedSize and the part of it no backend category holds (pipeline code, driver memory), the backend's
+// categories, the layer's ledger (set_wired_jump_probe), the pipelines created and compiled, and the buffers by label
+// that grew since the last label census (taken once a second). At most one line a second. The launchers' wired stop
+// ends a run on such a rise without a word; these lines name it first. Runs on the guard's serial queue only.
+class WiredJumps {
+public:
+    WiredJumps(MetalDevice* device, std::int64_t threshold_mb) : d_(device), threshold_mb_(threshold_mb) {}
+
+    void tick(std::uint64_t wired_mb, std::uint64_t compressor_mb) {
+        @autoreleasepool {
+            const std::uint64_t i = next_++;
+            Sample& s = ring_[i % kRing];
+            s = sample(wired_mb, compressor_mb);
+            if (cooldown_) --cooldown_;
+            if (i + 1 >= kRing && !cooldown_) {
+                const Sample& old = ring_[(i + 1) % kRing];  // the tick one second (4 ticks) earlier
+                if (s.wired - old.wired >= threshold_mb_) {
+                    report(old, s);
+                    cooldown_ = kRing - 1;
+                    return;
+                }
+            }
+            if (i % 4 == 0) {
+                labels_ = buffer_labels();
+                labels_t_ = s.t;
+            }
+        }
+    }
+
+private:
+    static constexpr std::size_t kRing = 5;
+    struct Sample {
+        double t = 0;
+        std::int64_t wired = 0, compressor = 0;    // MiB
+        std::int64_t allocated = 0, footprint = 0;  // bytes
+        std::array<std::int64_t, std::size_t(MemoryCategory::count)> backend{};
+        std::int64_t created = 0, compiled = 0;
+        std::size_t layer_n = 0;
+        std::array<const char*, wired_jump_probe_max> layer_names{};
+        std::array<std::int64_t, wired_jump_probe_max> layer{};
+    };
+    using Labels = std::map<std::string, std::pair<std::int64_t, std::int64_t>>;  // label -> (bytes, buffers)
+
+    Sample sample(std::uint64_t wired_mb, std::uint64_t compressor_mb) const {
+        Sample s;
+        s.t = now_seconds();
+        s.wired = std::int64_t(wired_mb);
+        s.compressor = std::int64_t(compressor_mb);
+        const MemoryBudget b = d_->memory_budget();
+        s.allocated = std::int64_t(b.device_allocated);
+        s.footprint = std::int64_t(b.process_footprint);
+        for (std::size_t c = 0; c < s.backend.size(); ++c) s.backend[c] = std::int64_t(b.bytes[c]);
+        const DeviceStats st = d_->stats();
+        s.created = std::int64_t(st.pipelines_created);
+        s.compiled = std::int64_t(st.pipelines_compiled);
+        if (const WiredJumpProbe probe = d_->wired_jump_probe())
+            s.layer_n = std::min(probe(s.layer_names.data(), s.layer.data(), wired_jump_probe_max),
+                                 wired_jump_probe_max);
+        return s;
+    }
+
+    Labels buffer_labels() const {
+        Labels out;
+        d_->va_space().visit([&](MetalBuffer* buffer) {
+            if (buffer->placed() || buffer->category() == MemoryCategory::host_window) return;
+            NSString* label = buffer->mtl().label;
+            auto& row = out[label ? label.UTF8String : "(no label)"];
+            row.first += std::int64_t(buffer->mtl().allocatedSize);
+            ++row.second;
+        });
+        return out;
+    }
+
+    void report(const Sample& a, const Sample& b) {
+        constexpr double mib = 1048576.0;
+        std::string text;
+        char t[256];
+        // A term with its change in MiB, when the change is 1 MiB or more either way.
+        const auto term = [&](const char* name, std::int64_t delta, bool& first) {
+            if (delta > -(1 << 20) && delta < (1 << 20)) return;
+            std::snprintf(t, sizeof t, "%s%s %+.0f", first ? "" : ", ", name, double(delta) / mib);
+            text += t;
+            first = false;
+        };
+        std::snprintf(t, sizeof t, "machine wired %+lld MiB in %.2f s (%lld MiB now), compressor %+lld MiB; ",
+                      (long long)(b.wired - a.wired), b.t - a.t, (long long)b.wired,
+                      (long long)(b.compressor - a.compressor));
+        text += t;
+        std::int64_t categorised = 0;
+        for (std::size_t c = 0; c < b.backend.size(); ++c) categorised += b.backend[c] - a.backend[c];
+        std::snprintf(t, sizeof t, "footprint %+.0f, Metal allocated %+.0f MiB (outside every backend category %+.0f)",
+                      double(b.footprint - a.footprint) / mib, double(b.allocated - a.allocated) / mib,
+                      double(b.allocated - a.allocated - categorised) / mib);
+        text += t;
+        text += "; backend: ";
+        bool first = true;
+        for (std::size_t c = 0; c < b.backend.size(); ++c)
+            term(memory_category_name(MemoryCategory(c)), b.backend[c] - a.backend[c], first);
+        if (first) text += "-";
+        if (b.layer_n) {
+            text += "; layer: ";
+            first = true;
+            for (std::size_t k = 0; k < b.layer_n; ++k)
+                term(b.layer_names[k] ? b.layer_names[k] : "?", b.layer[k] - (k < a.layer_n ? a.layer[k] : 0), first);
+            if (first) text += "-";
+        }
+        std::snprintf(t, sizeof t, "; pipelines created %+lld, compiled %+lld", (long long)(b.created - a.created),
+                      (long long)(b.compiled - a.compiled));
+        text += t;
+        Labels now = buffer_labels();
+        std::vector<std::tuple<std::int64_t, std::int64_t, const std::string*>> grown;
+        for (const auto& [label, row] : now) {
+            const auto it = labels_.find(label);
+            const std::int64_t bytes = row.first - (it == labels_.end() ? 0 : it->second.first);
+            const std::int64_t count = row.second - (it == labels_.end() ? 0 : it->second.second);
+            if (bytes >= (1 << 20)) grown.emplace_back(bytes, count, &label);
+        }
+        std::sort(grown.begin(), grown.end(),
+                  [](const auto& x, const auto& y) { return std::get<0>(x) > std::get<0>(y); });
+        if (!grown.empty()) {
+            std::snprintf(t, sizeof t, "; buffers grown since t=%.1fs:", labels_t_);
+            text += t;
+            for (std::size_t k = 0; k < grown.size() && k < 6; ++k) {
+                std::snprintf(t, sizeof t, "%s \"%.80s\" %+.0f MiB (%+lld)", k ? "," : "",
+                              std::get<2>(grown[k])->c_str(), double(std::get<0>(grown[k])) / mib,
+                              (long long)std::get<1>(grown[k]));
+                text += t;
+            }
+        }
+        std::fprintf(stderr, "[metal] wired jump t=%.2fs: %s\n", b.t, text.c_str());
+        std::fflush(stderr);
+        labels_ = std::move(now);
+        labels_t_ = b.t;
+    }
+
+    MetalDevice* d_;
+    std::int64_t threshold_mb_;
+    std::array<Sample, kRing> ring_{};
+    std::uint64_t next_ = 0;
+    unsigned cooldown_ = 0;
+    Labels labels_;
+    double labels_t_ = 0;
+};
 }  // namespace
 
 // GTA6RT_METAL_MACHINE_GUARD_MB (default 15360, 0: off): 4 times a second, the machine's wired pages plus the pages the
 // compressor occupies; over the limit the process ends (exit 6). Wired GPU memory cannot be compressed or paged, and the
 // 03:33 kernel panic came at 10.7 GiB wired + 5.3 GiB compressed (16.0 GiB) with 96 MiB free; the worst world run
 // before this guard reached 9.37 + 4.73 = 14.1 GiB.
+// The same tick serves GTA6RT_METAL_WIRED_JUMPS (WiredJumps above), with the guard off too.
 void MetalDevice::start_machine_guard() {
     const char* v = std::getenv("GTA6RT_METAL_MACHINE_GUARD_MB");
     const std::uint64_t limit_mb = v && *v ? std::strtoull(v, nullptr, 10) : 15360;
-    if (!limit_mb || !pressure_queue_) return;
+    const char* j = std::getenv("GTA6RT_METAL_WIRED_JUMPS");
+    const std::int64_t jump_mb = j && *j ? std::strtoll(j, nullptr, 10) : 0;
+    if ((!limit_mb && jump_mb <= 0) || !pressure_queue_) return;
     machine_guard_ = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, pressure_queue_);
     if (!machine_guard_) {
         log("machine guard unavailable");
@@ -99,6 +252,11 @@ void MetalDevice::start_machine_guard() {
     const host_t host = mach_host_self();
     const std::uint64_t page = vm_kernel_page_size;
     const bool malloc_trace = env_flag("GTA6RT_METAL_MALLOC_TRACE");
+    const std::shared_ptr<WiredJumps> jumps = jump_mb > 0 ? std::make_shared<WiredJumps>(this, jump_mb) : nullptr;
+    if (jumps)
+        std::fprintf(stderr, "[metal] wired jumps: a line for each rise of the machine's wired memory by %lld MiB or "
+                             "more within a second (GTA6RT_METAL_WIRED_JUMPS); machine guard %s\n",
+                     (long long)jump_mb, limit_mb ? "on" : "off");
     __block unsigned ticks = 0;
     dispatch_source_set_event_handler(machine_guard_, ^{
       vm_statistics64_data_t vs{};
@@ -106,8 +264,9 @@ void MetalDevice::start_machine_guard() {
       if (host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vs), &n) != KERN_SUCCESS) return;
       const std::uint64_t wired = std::uint64_t(vs.wire_count) * page >> 20;
       const std::uint64_t compressor = std::uint64_t(vs.compressor_page_count) * page >> 20;
+      if (jumps) jumps->tick(wired, compressor);
       if (malloc_trace && ++ticks % 4 == 0) malloc_zone_trace(wired, compressor, std::uint64_t(vs.compressions));
-      if (wired + compressor <= limit_mb) return;
+      if (!limit_mb || wired + compressor <= limit_mb) return;
       std::fprintf(stderr, "[metal] machine guard: wired %llu MiB + compressor %llu MiB = %llu MiB over "
                            "GTA6RT_METAL_MACHINE_GUARD_MB %llu: ending the run (exit 6)\n",
                    (unsigned long long)wired, (unsigned long long)compressor, (unsigned long long)(wired + compressor),
@@ -236,6 +395,13 @@ std::unique_ptr<gpu::QueryHeap> MetalDevice::create_query_heap(const QueryHeapDe
         if (desc.label) results.label = @(desc.label);
     }
     return std::make_unique<MetalQueryHeap>(this, desc, results, samples);
+}
+
+bool set_wired_jump_probe(gpu::Device* device, WiredJumpProbe probe) {
+    auto* d = dynamic_cast<MetalDevice*>(device);
+    if (!d) return false;
+    d->set_wired_jump_probe(probe);
+    return true;
 }
 
 }  // namespace gta6rt::metal

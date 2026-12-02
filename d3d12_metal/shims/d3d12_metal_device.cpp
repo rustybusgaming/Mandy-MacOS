@@ -59,6 +59,7 @@
 #include "../src/metal_ledger.h"
 #include "../src/metal_rt_alias.h"
 #include "../src/metal_formats.h"
+#include "../src/depth_uav_planes.h"
 #include "../src/metal_shaders.h"
 #include "pcache.h"
 #include "upscale.h"
@@ -7722,7 +7723,9 @@ public:
         for (UINT p = 0; p < 2; ++p) {
             const Resource* plane = uav_planes_.plane[p];
             out[p] = plane ? plane->id() : 0;
-            kinds[p] = p ? 2u : plane && plane->desc().Format == DXGI_FORMAT_R16_UNORM && binding_.format != DXGI_FORMAT_D16_UNORM ? 1u : 0u;
+            kinds[p] = plane ? leonida::depth_uav_planes::plane_kind(p, std::uint32_t(plane->desc().Format),
+                                                                     binding_.format)
+                             : 0u;
             any |= plane != nullptr;
         }
         return any;
@@ -8701,10 +8704,9 @@ void Resource::note_uav_plane(UINT plane, DXGI_FORMAT format) {
     pd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     const bool shape = desc_.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc_.MipLevels == 1 &&
                        desc_.SampleDesc.Count == 1;
-    const bool fits = shape && (plane ? format == DXGI_FORMAT_R8_UINT && (aspects_ & VK_IMAGE_ASPECT_STENCIL_BIT)
-                                      : (aspects_ & VK_IMAGE_ASPECT_DEPTH_BIT) &&
-                                            (format == DXGI_FORMAT_R16_UNORM ||
-                                             (format == DXGI_FORMAT_R32_FLOAT && binding_.format != DXGI_FORMAT_D16_UNORM)));
+    const bool fits = shape && leonida::depth_uav_planes::plane_fits(plane, std::uint32_t(format), binding_.format,
+                                                                     (aspects_ & VK_IMAGE_ASPECT_DEPTH_BIT) != 0,
+                                                                     (aspects_ & VK_IMAGE_ASPECT_STENCIL_BIT) != 0);
     const Format plane_format = fits ? device_.texture_format(pd) : Format{};
     if (!uav_planes_.asked[plane]) {
         uav_planes_.asked[plane] = true;
@@ -19800,6 +19802,23 @@ HRESULT create_dxgi_factory(ID3D12Device* device, REFIID riid, void** out) {
     return rt::dxgi::create_factory(d->context(), riid, out);
 }
 
+// GTA6RT_METAL_WIRED_JUMPS (port/metal mtl_memory.mm): the layer's ledger, so each wired-jump line also says which of
+// its categories grew. Atomics only: the backend calls this 4 times a second on its memory-guard queue.
+static std::size_t ledger_wired_jump_probe(const char* names[], std::int64_t bytes[], std::size_t max) {
+    namespace ml = leonida::metal_ledger;
+    ml::State& s = ml::state();
+    std::size_t n = 0;
+    for (int c = 0; c < ml::kCount && n < max; ++c, ++n) {
+        names[n] = ml::name(c);
+        bytes[n] = s.bytes[c].load(std::memory_order_relaxed);
+    }
+    if (n < max) {
+        names[n] = "title pages wrapped in place";
+        bytes[n++] = s.imported_bytes.load(std::memory_order_relaxed);
+    }
+    return n;
+}
+
 // The Metal device (gta6rt::metal::create_device) and the D3D12 device on it. LEONIDA_METAL_VALIDATION=1 labels the
 // backend's objects; Apple's API validation is MTL_DEBUG_LAYER=1 in the launcher's environment.
 HRESULT create_vulkan_device_standalone(REFIID riid, void** out, QueueTestSettings) {
@@ -19813,6 +19832,7 @@ HRESULT create_vulkan_device_standalone(REFIID riid, void** out, QueueTestSettin
         std::fprintf(stderr, "[rt] d3d12-metal: no Metal device\n");
         return E_FAIL;
     }
+    gta6rt::metal::set_wired_jump_probe(gpu.get(), &ledger_wired_jump_probe);
     auto* device = new Device(std::move(gpu));
     if (!device->ok()) {
         device->Release();

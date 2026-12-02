@@ -952,8 +952,12 @@ public:
     // set_debug_buffer (metal_backend.h): set before the first command list is encoded, never changed after.
     void set_debug_buffer(id<MTLBuffer> buffer) { debug_buffer_ = buffer; }
     id<MTLBuffer> debug_buffer() const { return debug_buffer_; }
+    // set_wired_jump_probe (metal_backend.h): read by the memory guard's 4 Hz tick (GTA6RT_METAL_WIRED_JUMPS).
+    void set_wired_jump_probe(WiredJumpProbe probe) { wired_jump_probe_.store(probe, std::memory_order_release); }
+    WiredJumpProbe wired_jump_probe() const { return wired_jump_probe_.load(std::memory_order_acquire); }
 
 private:
+    std::atomic<WiredJumpProbe> wired_jump_probe_{nullptr};
     id<MTLBuffer> debug_buffer_ = nil;
     mutable std::mutex pressure_mutex_;
     std::map<std::uint64_t, std::function<void(MemoryPressure)>> pressure_handlers_;

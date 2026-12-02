@@ -1,5 +1,18 @@
 # gta6rt_metal status (S5.1, round 2)
 
+## 2026-12-02 additions (made by port/d3d12_metal; unbuilt: written without a Mac)
+
+- **`gpu::CommandList::copy_plane` / `PlaneCopy`** (gpu.h "v6", from commit b807b20, first described here): one plane of
+  a depth-stencil texture into or out of a same-size colour texture, through the queue's private scratch buffer
+  (`MetalQueue::plane_scratch`, grown to the largest copy, `internal` ledger) with `gta6rt_depth_to_unorm16` /
+  `gta6rt_unorm16_to_depth` between the blits for float depth <-> R16_UNORM. Used by d3d12_metal's depth-stencil UAV
+  planes (`GTA6RT_METAL_DEPTH_UAV_PLANES=1`); refusals log `copy_plane refused:` (8 at most).
+- **Wired jumps** (`mtl_memory.mm`, `GTA6RT_METAL_WIRED_JUMPS=MiB`, off by default): the memory guard's 4 Hz tick
+  prints a line for each rise of machine wired memory by MiB or more within a second, with the change of the footprint,
+  `currentAllocatedSize` and its uncategorised part, the backend categories, pipelines created / compiled, buffers by
+  label, and the layer's own counts from `set_wired_jump_probe` (metal_backend.h, new). The tick now also runs with the
+  machine guard off when this is set. Details: `d3d12_metal/STATUS.md`, 2026-12-02 section.
+
 ## Round 12 additions (made by port/d3d12_metal, GPU-pass worker; api_version stays 5, diagnostics only)
 
 - **Pass census** (`mtl_queue.mm`, `GTA6RT_METAL_PASS_CENSUS=1`, off by default; on with the pass timer): every 10 s,

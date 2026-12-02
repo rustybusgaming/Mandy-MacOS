@@ -1,3 +1,43 @@
+# VIa status
+
+## Where it stands (2026-12-02)
+
+The native Metal path (`d3d12_metal/`, `metal/`) is the one that reaches gameplay; the Vulkan path (MoltenVK) boots and
+loads but does not draw the world. The sections below "History" are rounds 4 and 5 and describe the Vulkan path's
+world-phase wall; they are kept as they were. Each module's state is in its own `STATUS.md`; the Metal path's, with
+every round since 5, is `d3d12_metal/STATUS.md` (newest first).
+
+On the one development Mac (M4 Pro, 24 GB, macOS 27.0.1), with the defaults `tools/play.sh` sets:
+
+| | State |
+|---|---|
+| Boot, menus, intro movie with sound, first-run and legal pages, story load | Working |
+| Lit world, HUD, the hand-over to the player, keyboard / controller input | Working, with visual faults |
+| Frame rate in the world | 1.8-3.6 frames/s; a steady world frame is ~387 ms of GPU (365 with the structured mesh rows), shader stages one at a time |
+| Run length | 1-3 minutes into the world; ended by the launchers' memory guards, not by a crash |
+| Visual faults | a band / stripe at one screen row and fewer buildings culled in (6 of 8 runs), dark and pale blocks, black minimap, black albedo on some streamed surfaces |
+| Memory in the world | footprint 13.3-13.6 GiB, game wired 6.5-6.75 GiB (title pool 21%, render targets 17%, title texture copies 15%, pipelines 14%) |
+
+**What ends runs.** The 4 Hz machine-wired stop (9,728 MiB) in the launchers, fired by one-second jumps of
++100..+390 MiB, mostly 12-105 s into the world, before or soon after the hand-over. No run has lasted ten minutes.
+
+**Next work, ranked across the round-16 workers** (details and evidence in `d3d12_metal/STATUS.md`):
+1. Wired memory: name the one-second jumps (`GTA6RT_METAL_WIRED_JUMPS`, added 2026-12-02, not yet run), then evict
+   unused title texture copies (needs a GPU use stamp in the bindless lookup), the fmix32 table rebuild (-80..-160 MiB).
+2. Depth-stencil UAV planes (316 + 1 UAVs asked, none written today): implemented opt-in
+   (`GTA6RT_METAL_DEPTH_UAV_PLANES=1`), never measured; A/B in `d3d12_metal/STATUS.md`, 2026-12-02 section.
+3. The band / town-loss fault: upstream of the G-buffer (culling inputs); the G-buffer check in every run catches the
+   town loss but not the band.
+4. Frame rate: concurrency (resource-precise barriers, GPU-side waits) and a wave64 emulation without cross-SIMD rounds
+   for the G-buffer geometry; ~3 frames/s is the ceiling of the current pass structure.
+5. The view-sharing noise band (`GTA6RT_METAL_VIEW_SHARE`, off), the pool mirror's G-buffer difference
+   (`GTA6RT_METAL_TITLE_POOL_MIRROR`, off).
+
+Unit tests that run without a Mac: `d3d12_metal/tools/depth_uav_planes_test.sh` (any host with clang++). Everything
+else needs macOS (`tools/ci/run_all.sh`).
+
+# History
+
 # Round 5 layer status (port/, 2026-11-26) — the world-phase wall is not GPU memory
 
 D3D12 layer worker (`d3d12_vulkan/STATUS.md`, "Round 5"; runs `run/logs/s3l5-*.log` with `.footprint.txt`).

@@ -1,5 +1,82 @@
 # port/d3d12_metal status (round 7)
 
+## 2026-12-02, off-Mac session: depth-stencil UAV planes documented, reviewed and unit-tested; a wired-jump log; nothing run
+
+Written in a Linux container without a Mac, the title or a GPU: **no binary was built and nothing was run.** The `.mm`
+and Metal-facing `.cpp` edits below are unbuilt; the pure parts were compiled and run with clang 18 on Linux.
+
+### Depth-stencil UAV planes (`GTA6RT_METAL_DEPTH_UAV_PLANES=1`, off by default)
+
+The round-16 stencil worker's next item 1. It was already implemented in commit b807b20 ("round 15-16 results"),
+opt-in, with no STATUS entry; this is that entry. Never measured on the title.
+- **What it does.** `CreateUnorderedAccessView` of a depth-stencil texture (`Resource::note_uav_plane`) makes a colour
+  texture of the same size and layers, mip 0 only ("the plane"): depth as R16_UNORM (any depth format) or R32_FLOAT
+  (not of a D16 texture), stencil as R8_UINT. Its Metal texture is made at first use, and the UAV descriptor names it.
+  The replay (`Replay::depth_uav_copy`, `src/metal_replay.cpp`) copies the depth / stencil into the plane at the
+  texture's transition into UNORDERED_ACCESS (legacy state or enhanced layout; not when the layout before is UNDEFINED
+  or the barrier discards) and back at the transition out. port/metal `Encoder::copy_plane` (`mtl_queue.mm`) does each
+  copy as blits through a per-queue private scratch buffer (Metal blits depth and stencil only to and from buffers),
+  with a compute pass between them for float depth <-> R16_UNORM (`gta6rt_depth_to_unorm16` / `_unorm16_to_depth`).
+  Each copy joins all earlier work before and after.
+- **Off (default):** the textures and planes are only counted (asked planes and their MiB if all were made); the UAVs
+  write nothing, as before.
+- **Census line** every 10 s while there are any (`[rt] d3d12-metal: depth-stencil UAV planes (on|off ...)`):
+  textures, planes asked / made / refused with MiB, transitions into and out of UAV (legacy / enhanced), layers and MiB
+  copied, and what was not copied: plane not made, depth texture not made yet, UNDEFINED before, **COMMON layout with
+  UAV access** (enhanced barriers that let a UAV write in a common layout: not copied, only counted), planes off, a
+  range without mip 0. `GTA6RT_METAL_DEPTH_UAV_TRACE=N` prints the first N such barriers in full.
+- **Review (I, from the code):** coherent end to end; split barriers are recorded once (at the end half), so no copy
+  runs twice; the scratch is hazard-tracked and the encoder holds the queue's submit lock; the blits pass bytes per
+  image the way the other buffer copies do. Two fixes: an enhanced range with `first_plane + plane_count` past 2^32
+  wrapped and dropped the stencil; a legacy subresource index past plane 1 was taken as the stencil (now: no plane).
+- **Test:** the subresource-to-(layers, planes) arithmetic, the layer clamp, which views get a plane and the copy kind
+  are now `src/depth_uav_planes.h`, used by the device shim and the replay. `tools/depth_uav_planes_test.sh` (any host
+  with clang++, UBSan in trap mode): 37 checks, PASS on Linux.
+- **Costs to expect:** every plane is a full mip-0 copy of its texture, wired (`render_target` ledger); the census's
+  "MiB if all made" is that number. Each transition copies whole layers (two blits, plus a compute pass for D32 <->
+  R16_UNORM); a 2048x2048 D16 layer is 8 MiB each way. The scratch buffer grows to the largest single copy and stays.
+
+**To test on the Mac** (same binary, two runs a leg, alone in the slot, as the round-16 A/Bs):
+```sh
+GTA6RT_METAL_DEPTH_UAV_PLANES=1 GTA6RT_METAL_WIRED_JUMPS=100 tools/play.sh
+```
+Read the census line (copies made, the "COMMON layout with UAV access" and "plane not made" counts, MiB) and any
+`copy_plane refused:` line from the backend (at most 8, with the shapes); compare shadows and the G-buffer check
+against an off run, plus game wired at world+30 and where the run ends. If "COMMON layout with UAV access" is large,
+the title writes these UAVs without UAV transitions and the copies need to move to the layout changes around them.
+
+### Wired-jump log (`GTA6RT_METAL_WIRED_JUMPS=MiB`, off by default)
+
+The round-16 wired-memory worker's next item 3 ("name the one-second jumps that fire the stop"). Every default run ends
+on the launchers' 4 Hz machine-wired stop (9,728 MiB), which kills the process with no word on what grew; those stops
+fired on one-second jumps of +100..+390 MiB.
+- port/metal's memory guard tick (4 Hz, `MetalDevice::start_machine_guard`, `mtl_memory.mm`) now also samples, when the
+  variable is set: machine wired and compressor, the process footprint, `currentAllocatedSize`, the backend's memory
+  categories, the pipelines created and compiled, and the layer's ledger (a probe the layer registers at device
+  creation: `set_wired_jump_probe`, `metal_backend.h`; the layer passes its `metal_ledger` categories and the title
+  pages wrapped in place). When machine wired rose by MiB or more against the tick one second earlier it prints one
+  line, at most one a second, and flushes stderr:
+  `[metal] wired jump t=..s: machine wired +N MiB in 1.00 s (... now), compressor ...; footprint ..., Metal allocated
+  ... (outside every backend category ...); backend: ...; layer: ...; pipelines created +N, compiled +N; buffers
+  grown since t=..s: "label" +N MiB (+count), ...` (terms under 1 MiB are left out).
+- Buffers by label are taken once a second (one walk of the console VA space under its lock) and again at each line.
+- Works with the machine guard off (`GTA6RT_METAL_MACHINE_GUARD_MB=0`). Not reachable from the wired stop's own kill
+  (SIGKILL), so the line that matters is the last one before it: run with a threshold under the jumps (100).
+- Checked (Linux, stand-in types for Metal): the class compiles with `-Wall -Wextra -Werror`, compares against the
+  sample one second back, prints once per rise and holds a second rise inside the following second until it ends.
+
+### Files
+`src/depth_uav_planes.h` (new), `tools/depth_uav_planes_test.{cpp,sh}` (new), `src/metal_replay.cpp`
+(`depth_span`, `depth_uav_copy` use the header), `shims/d3d12_metal_device.cpp` (`note_uav_plane`, `uav_planes`
+use it; `ledger_wired_jump_probe` registered in `create_vulkan_device_standalone`); port/metal
+`include/gta6rt_metal/metal_backend.h` (`WiredJumpProbe`, `set_wired_jump_probe`), `src/mtl_internal.h`,
+`src/mtl_memory.mm` (`WiredJumps`, the guard tick).
+
+### Next (ranked)
+1. Build (`d3d12_metal/tools/build_play.sh`) and run the A/B above. If the planes hold the shadows and cost what the
+   census says, decide the default; if the wired lines name one category, that is the wired worker's next cut.
+2. The other round-16 lists below stand (title texture eviction by GPU use stamp, the fmix32 rebuild, the SHARE band).
+
 ## Round 16, wired-memory worker 2 (2026-11-27 17:05-19:30, 22:49-00:10): code-size overlays default (-0.2 GiB game wired, measured); the target (-1.5 GiB) and the ten-minute run are not reached; a census of where the game's wired memory is; the pool mirror draws again but changes the G-buffer
 
 Details, tables and the census: the worker's spike folder (r14-wired). M = measured, I = inferred. Same-binary pairs,

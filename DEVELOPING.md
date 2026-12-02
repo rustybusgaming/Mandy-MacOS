@@ -105,10 +105,19 @@ the launcher writes under `run/`. Both are gitignored. Keep file names generic (
 
 ## Known open items for the lead
 
-- `.gitignore` excludes `*.metal`, so `metal/tests/shaders/*.metal` and `shaderc_msl/tools/soft_f64.metal` (sources)
-  are not in the repository: 19 Metal unit tests and the store's Float64 shaders fail in a fresh clone.
 - x86_64 linking against Homebrew libraries (SDL3, Vulkan loader/driver) is not possible: Homebrew is arm64-only.
   The Vulkan path loads an x86_64 MoltenVK dylib named by `GTA6RT_VK_DRIVER`.
-- The overlay locations are compiled into `d3d12_metal/shims/d3d12_metal_device.cpp` as `build/<worker>-x86_64`
-  paths; `tools/setup.sh` writes the overlays at those paths (proposal for one manifest file:
-  `run/requests/d3d12_metal.md`).
+- The default overlays and archive tiers live at `build/<worker>-x86_64` paths named in one list,
+  `d3d12_metal/tools/default_overlays.txt` (read by the device shim, `cache/src/pcache.cpp`, `rehash_world.py` and
+  `tools/setup.sh`; `GTA6RT_METAL_DEFAULTS` names another). The worker names in those paths are historical.
+
+Resolved: the Metal test shaders and `shaderc_msl/tools/soft_f64.metal` are tracked (`.gitignore` excepts them), and
+the overlay locations are no longer compiled into the device shim.
+
+## Tests that run without a Mac
+
+- `d3d12_metal/tools/depth_uav_planes_test.sh`: the depth-stencil UAV planes' subresource and format arithmetic
+  (`d3d12_metal/src/depth_uav_planes.h`); any host with clang++.
+
+Pure logic that the Metal path depends on and that can be tested this way belongs in a header with no Metal, Objective-C
+or Windows types, next to a test of this kind.
