@@ -6557,12 +6557,15 @@ struct DeviceState {
     std::vector<ImageEntry> replaced_images;  // kept until their texture goes: work in flight may still use them
     // A replaced entry's views keep their parent texture's memory alive (a Metal view does), so a title texture that
     // grew or a T# that now names another texture keeps the old texture until the image's address is forgotten.
-    // GTA6RT_METAL_REPLACED_RELEASE_S=<s> (off by default): an entry replaced longer ago than that is released (views
-    // and bindless index); the backend still defers each texture's release past the command buffers before it.
+    // GTA6RT_METAL_REPLACED_RELEASE_S=<s> (default 30, 0: kept until the address is forgotten, as before): an entry
+    // replaced longer ago than that is released (views and bindless index). By then no submission that could name it
+    // is in flight (a command buffer over 2 s ends the run), the hash table has long named the new entry, and the
+    // backend still defers each texture's release past the command buffers before it. A texture a live entry also
+    // views stays (views hold their texture).
     static double replaced_release_s() {
         static const double s = [] {
             const char* v = std::getenv("GTA6RT_METAL_REPLACED_RELEASE_S");
-            return v && *v ? std::max(0.0, std::atof(v)) : 0.0;
+            return v && *v ? std::max(0.0, std::atof(v)) : 30.0;
         }();
         return s;
     }

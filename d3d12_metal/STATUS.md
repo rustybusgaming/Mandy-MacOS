@@ -15,7 +15,7 @@ Unbuilt, as the section below: written without a Mac.
   and 25,450 deserialized: about 80-95 k views, so about **-100 MiB** of footprint from the landing prompt on. Not
   wired memory. To check: the `[rt] gpu-memory sizes` line now ends with `pipeline states N, of them with descriptions
   M`; footprint at the landing prompt against the previous binary (5,390-5,425 MiB at 45 s in the cache worker's runs).
-- **Shader libraries are dropped while unused (default, `GTA6RT_METAL_LIBRARY_IDLE_S=60`; 0 keeps them).** Metal
+- **Shader libraries are dropped while unused (default, `GTA6RT_METAL_LIBRARY_IDLE_S=30`; 0 keeps them).** Metal
   libraries, not pipelines, held the pipeline memory when this was measured (STATUS-cache.md: 1,758 metallibs +1,388
   MiB of footprint; releasing a built pipeline returns nothing), and `MetalShaders::by_path_` keeps every library it
   loads. Since round 15 a library's bytes are a read-only file mapping (lib_data_probe: +1.2 MiB of footprint for 800
@@ -31,16 +31,21 @@ Unbuilt, as the section below: written without a Mac.
     Libraries from MSL source (the store's rows with `.msl`, rect / D24 wrappers) are never dropped: they would
     compile again. Everything else (`source()`, `bytes()`) is untouched.
   - Report every 30 s: `[metal] shader libraries t=..s: N live (M with metallib bytes), R resident; dropped D after
-    60 s unused, made again A (refused F); Metal allocated .. MiB, footprint .. MiB`.
+    30 s unused, made again A (refused F); Metal allocated .. MiB, footprint .. MiB`.
   - Checked here (Linux, the extracted code with C++ stand-ins for the Metal calls): 8 threads asking for 50 libraries
     while the sweeper dropped them every millisecond: 6.0 M requests, 4,582 drops and remakes, never a null or wrong
     library; an idle sweep drops every library with bytes and keeps the MSL one; the registry empties on destruction.
   - **To measure:** same binary, `GTA6RT_METAL_LIBRARY_IDLE_S=0` against the default, two runs a leg: Metal allocated,
     footprint and machine wired at world+30 and at the hand-over, the frame time around the hand-over (made-again
     libraries at first uses), and the census line's "made again". If dropping returns nothing, set the default to 0.
-- **Unmeasured switch worth one A/B:** `GTA6RT_METAL_REPLACED_RELEASE_S=30` releases image entries replaced over 30 s
-  ago (their views keep old textures alive); the `[rt] gpu-memory replaced` line says how many MiB "textures they
-  alone keep" hold. Off by default because it was never run.
+- **Replaced image entries released after 30 s (now default; `GTA6RT_METAL_REPLACED_RELEASE_S=0` keeps them).** A
+  title texture that grew (streamed levels arriving) or a T# that now names another texture used to keep its old
+  texture alive through the replaced entry's views until the address was forgotten. Every replacement points the hash
+  table at the new entry for the same key at once (`insert_key`, the safe in-place change), so 30 s later nothing can
+  name the old index: a command buffer over 2 s ends the run, and the backend still defers each texture's release past
+  the command buffers before it; a texture a live entry also views stays. The `[rt] gpu-memory replaced` line gives
+  "textures they alone keep" (MiB) and "released" (MiB of views). Never run before: A/B with `=0`, and watch for
+  textures that turn to the fallback or flicker after the world streams in.
 
 ## 2026-12-02, off-Mac session: depth-stencil UAV planes documented, reviewed and unit-tested; a wired-jump log; nothing run
 

@@ -57,13 +57,13 @@ void MetalDevice::start_pressure_source() {
     start_library_sweeper();
 }
 
-// GTA6RT_METAL_LIBRARY_IDLE_S (default 60; 0: libraries are kept, as before): every 5 s, shader libraries made from
+// GTA6RT_METAL_LIBRARY_IDLE_S (default 30; 0: libraries are kept, as before): every 5 s, shader libraries made from
 // metallib bytes and unused for that long are dropped (sweep_idle_libraries, mtl_pipeline.mm); a census line every 30 s.
 // A pipeline built from a library does not need it any more; the next pipeline that does makes it again from the same
 // bytes (a read-only file mapping), which takes milliseconds.
 void MetalDevice::start_library_sweeper() {
     const char* v = std::getenv("GTA6RT_METAL_LIBRARY_IDLE_S");
-    const double idle_s = v && *v ? std::atof(v) : 60.0;
+    const double idle_s = v && *v ? std::atof(v) : 30.0;
     if (idle_s <= 0 || !pressure_queue_) return;
     library_sweeper_ = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, pressure_queue_);
     if (!library_sweeper_) return;

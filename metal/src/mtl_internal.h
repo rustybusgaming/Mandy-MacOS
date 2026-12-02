@@ -300,7 +300,7 @@ private:
     std::string error_;
 };
 
-// GTA6RT_METAL_LIBRARY_IDLE_S (default 60, 0: never): every shader library with metallib bytes is dropped after that
+// GTA6RT_METAL_LIBRARY_IDLE_S (default 30, 0: never): every shader library with metallib bytes is dropped after that
 // many seconds unused and made again at its next use; report: a census line now and then. mtl_pipeline.mm.
 void sweep_idle_libraries(MetalDevice* device, std::int64_t idle_ms, bool report);
 
