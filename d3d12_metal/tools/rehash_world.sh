@@ -4,7 +4,8 @@
 # every library a world run loads, rebuilt with fnv1a_fmix32 descriptor lookups (rehash_world.py), then the pipelines
 # that use them prebuilt into WORK/arch (prepare_shaders), then checked. nice 15, 3 compile jobs; a new library job
 # does not start while a gta6rt runs (it waits; running ones finish), and prepare_shaders runs at most
-# REHASH_TITLE_JOBS (1) compiles while a gta6rt runs. REHASH_JOBS / REHASH_NICE / REHASH_PREPARE override. The overlays and tiers are
+# REHASH_TITLE_JOBS (1) compiles while a gta6rt runs. REHASH_JOBS / REHASH_PREPARE_JOBS (prepare_shaders, 3) /
+# REHASH_NICE / REHASH_PREPARE override. The overlays and tiers are
 # the defaults manifest's (d3d12_metal/tools/default_overlays.txt or GTA6RT_METAL_DEFAULTS); REHASH_NAMES_FROM
 # (':'-separated pcache manifests of runs) adds the shaders those runs used. The last lines print the two manifest
 # lines that make a run use the rebuild.
@@ -34,7 +35,7 @@ ps_bin="${REHASH_PREPARE:-$port/build/pc7-cache-x86_64/prepare_shaders}"
 [ -x "$ps_bin" ] || { say "no prepare_shaders (REHASH_PREPARE, or build the pc7-cache tree's prepare_shaders target)"; exit 1; }
 say "prepare_shaders: $(grep -vc '^#' "$work/prebuild.manifest.txt") pipelines into $work/arch"
 nice -n "$nicelvl" "$ps_bin" --manifest "$work/prebuild.manifest.txt" --catalog "$work/catalog.tsv" --archive-dir "$work/arch" \
-    --jobs 3 --title-jobs "${REHASH_TITLE_JOBS:-1}" >"$work/prepare.log" 2>&1
+    --jobs "${REHASH_PREPARE_JOBS:-3}" --title-jobs "${REHASH_TITLE_JOBS:-1}" >"$work/prepare.log" 2>&1
 rc=$?
 tail -4 "$work/prepare.log" | tee -a "$log"
 cp -p "$work/prebuild.manifest.txt" "$work/arch/pcache-tier.txt"
