@@ -1,5 +1,7 @@
 /build/
 /run/
+# version manifests tools/setup/version_manifest.py writes from your own package (game data)
+/shaders_vk/translator/game/
 **/__pycache__/
 **/target/
 **/.venv/
