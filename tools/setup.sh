@@ -72,7 +72,7 @@ bcpack|300|0|-
 store-pairs|60|0|-
 store-fit|180|3|sjobs
 store-batch|70500|1|jobs
-store-routes|2700|0|-
+store-routes|2700|2|side
 ov-mspeed|600|2|side
 ov-rectvs|90|0|-
 ov-mop|60|0|-
@@ -493,8 +493,8 @@ st_store_batch() {
 st_store_routes() {
     local extra; extra="$(extra_dirs)"
     run mkdir -p "$store/meshsplit" "$store/tmp/msc"
-    run "$py" -I "$S/mesh_pso.py" --spirv-dir "$spirv" --build "$store" --jobs 1
-    run "$py" -I "$S/mesh_route.py" build --build "$store" --jobs 2
+    run "$py" -I "$S/mesh_pso.py" --spirv-dir "$spirv" --build "$store" --jobs "$side"
+    run "$py" -I "$S/mesh_route.py" build --build "$store" --jobs "$side"
     if [ "$dry" = 0 ]; then
         "$py" -I -c 'import json,sys; [print(r["stem"]) for r in map(json.loads, open(sys.argv[1])) if r.get("step") == 4]' \
             "$store/mesh/mesh_fit.jsonl" >"$state/msc.stems"
