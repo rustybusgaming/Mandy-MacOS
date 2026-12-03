@@ -458,6 +458,7 @@ start_governor() {
     echo "$sjobs" >"$state/jobs-now"
     setup_ram_governor "$state/jobs-now" "$jobs" "$$" "$((budget_gib * 1024))" "$state/setup.log" &
     governor_pid=$!
+    disown 2>/dev/null || true  # out of the job table: stopping it at exit prints no "Terminated: 15" line
 }
 stop_governor() {
     [ -n "$governor_pid" ] && kill "$governor_pid" 2>/dev/null
