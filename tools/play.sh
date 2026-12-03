@@ -1,6 +1,6 @@
 #!/bin/bash
-# usage: tools/play.sh [--vulkan] [--dry-run] [--force] [--upscaler MODE] [--run-dir DIR] [--import-saves DIR]
-#        [-- extra gta6rt options]
+# usage: tools/play.sh [--vulkan] [--dry-run] [--force] [--upscaler MODE] [--fps 30|60|unlocked] [--run-dir DIR]
+#        [--import-saves DIR] [-- extra gta6rt options]
 # Starts the game in a window with sound, the overlay and keyboard/controller input. Quit with Cmd+Q.
 # Paths come from build/setup/config.sh (written by tools/setup.sh), or PLAY_CONFIG=FILE, and can be overridden with
 # PLAY_EXE, PLAY_PACKAGE, PLAY_METAL_BIN (never rebuilt) and PLAY_RUN_DIR.
@@ -17,6 +17,10 @@
 #   ghosting in motion), bilinear (a plain stretch: the least GPU time, the softest), fsr4 (the game's own FSR4 on
 #   the GPU, 29 compute passes). In the game Fn+F3 steps through temporal, spatial and bilinear (not under fsr4).
 #   Ray tracing is off on the Metal path: it reports no ray tracing to the game, and drops the few builds asked for.
+# --fps 30|60|unlocked (or PLAY_FPS): the frame pacing. 30 is the game's own (it asks for 33,333 us frames); 60
+#   paces at 16,667 us (LEONIDA_FRAME_INTERVAL_US); unlocked hands frame events out at once and presents without
+#   waiting for the display (LEONIDA_PRESENT_UNCAP: the intro movie's frames then go out unevenly). Only where the
+#   Mac keeps up: menus and loading screens; the world runs well below 30 today.
 # --run-dir DIR: writable state (saves, settings, pipeline archive, logs); default run/play in this checkout.
 # --import-saves DIR: import a save set first (host/tools/s3_import_saves.py) into the run dir.
 # --force: start on a Mac with less than 24 GB of memory (untested; likely to end on the guards).
@@ -33,7 +37,7 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 port="$(cd "$here/.." && pwd)"
 
-gpu=metal; dry=0; force=0; run_dir="${PLAY_RUN_DIR:-}"; import=""; pass=(); upscaler="${PLAY_UPSCALER:-}"
+gpu=metal; dry=0; force=0; run_dir="${PLAY_RUN_DIR:-}"; import=""; pass=(); upscaler="${PLAY_UPSCALER:-}"; fps="${PLAY_FPS:-}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --vulkan) gpu=vulkan ;;
@@ -43,7 +47,8 @@ while [ $# -gt 0 ]; do
         --run-dir) run_dir="$2"; shift ;;
         --import-saves) import="$2"; shift ;;
         --upscaler) upscaler="$2"; shift ;;
-        -h|--help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --fps) fps="$2"; shift ;;
+        -h|--help) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         --) shift; pass+=("$@"); break ;;
         *) pass+=("$1") ;;
     esac
@@ -154,6 +159,13 @@ setenv() { export "$1=$2"; set_env+=("$1"); }
 setenv GTA6RT_SOURCE_ROOT "$source_root"
 setenv GTA6RT_AUDIO "${GTA6RT_AUDIO:-on}"
 setenv LEONIDA_SAVE_DIR "$run_dir/saves"
+# Frame pacing (d3d12_vulkan/shims/xbox_present.cpp, both paths): the game asks for 30 frames a second.
+case "${fps:-}" in
+    ''|30) ;;
+    60) setenv LEONIDA_FRAME_INTERVAL_US 16667 ;;
+    unlocked|uncapped|max) setenv LEONIDA_PRESENT_UNCAP 1 ;;
+    *) fail "--fps is 30, 60 or unlocked, not $fps" ;;
+esac
 [ -n "$SPIRV_CFG" ] && [ -z "${GTA6RT_METAL_SPIRV:-}" ] && setenv GTA6RT_METAL_SPIRV "$SPIRV_CFG"
 [ "$gpu" = metal ] && [ -z "${LEONIDA_SHADERS:-}" ] && setenv LEONIDA_SHADERS "$shaders"
 [ -n "$HISTORY_CFG" ] && [ -f "$HISTORY_CFG" ] && [ -z "${LEONIDA_DSTORAGE_HISTORY:-}" ] && setenv LEONIDA_DSTORAGE_HISTORY "$HISTORY_CFG"
@@ -262,6 +274,7 @@ echo "starting on Metal (footprint cap $GTA6RT_METAL_FOOTPRINT_CAP_MB MiB, wired
 echo "  The window stays black for 15-40 s while it boots, then the menus."
 echo "  In the world: about 2 frames/s; parts of the frame are missing until every pipeline is ready."
 echo "  Keyboard: W/A/S/D move, I/J/K/L camera, Space/Return = A, Backspace = B, Escape = pause; GTA6RT_MOUSE=on for the mouse."
+echo "  Frame rate: $(case "${fps:-30}" in 60) echo "paced at 60 (the game asks for 30)" ;; 30) echo "30, the game's own (--fps 60 or unlocked)" ;; *) echo "unlocked" ;; esac); the world runs below that today."
 echo "  Upscaler: ${GTA6RT_UPSCALER:-metalfx-temporal}$([ "${GTA6RT_UPSCALER:-}" = fsr4 ] || echo "; Fn+F3 in the game: temporal, spatial, bilinear"). Ray tracing: off on the Metal path."
 [ -n "$air_note" ] && echo "  $air_note"
 

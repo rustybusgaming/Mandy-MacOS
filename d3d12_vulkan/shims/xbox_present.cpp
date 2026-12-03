@@ -29,6 +29,31 @@ void log_once(bool& done, const char* text) {
     std::fprintf(stderr, "[rt] present: %s\n", text);
 }
 
+// LEONIDA_FRAME_INTERVAL_US=N (4000..100000): the frame interval the pacer keeps instead of the one the title asks
+// for (this title asks for 33333 us, 30 frames a second; 16667 is 60). The title is told nothing: its frame events
+// simply come that often. 0, unset or out of range: the title's own.
+UINT frame_interval_for(UINT asked) {
+    static const UINT kept = [] {
+        const char* v = std::getenv("LEONIDA_FRAME_INTERVAL_US");
+        if (!v || !*v) return UINT(0);
+        char* end = nullptr;
+        const unsigned long n = std::strtoul(v, &end, 10);
+        if (*end || n < 4000 || n > 100000) {
+            std::fprintf(stderr, "[rt] present: LEONIDA_FRAME_INTERVAL_US=%s is not 4000..100000 us; the title's "
+                                 "interval is kept\n", v);
+            return UINT(0);
+        }
+        return UINT(n);
+    }();
+    if (!kept || !asked) return asked;
+    static std::atomic<bool> told{false};
+    if (!told.exchange(true))
+        std::fprintf(stderr, "[rt] present: the title asks for a %u us frame interval (%.1f frames/s); %u us is kept "
+                             "(%.1f frames/s, LEONIDA_FRAME_INTERVAL_US)\n",
+                     asked, 1e6 / asked, kept, 1e6 / kept);
+    return kept;
+}
+
 }  // namespace
 
 XboxPresentation::XboxPresentation(std::unique_ptr<WindowPresenter> presenter, leonida::FrameClock* clock,
@@ -128,7 +153,7 @@ float XboxPresentation::effective_sdr_white_nits() {
 }
 
 HRESULT XboxPresentation::SetFrameIntervalX(IUnknown*, UINT interval_period_us, UINT latency, UINT flags) {
-    return from_pacer(pacer_.set_frame_interval(interval_period_us, latency, flags));
+    return from_pacer(pacer_.set_frame_interval(frame_interval_for(interval_period_us), latency, flags));
 }
 
 HRESULT XboxPresentation::ScheduleFrameEventX(UINT event, UINT offset_us, UINT flags) {

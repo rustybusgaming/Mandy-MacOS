@@ -84,6 +84,15 @@ stand-ins for the Mach declarations); `metal_context.cpp`'s one error there is t
   `screenTransform`, `VS_Blit_`). The "passthroughs seen drawing rect lists" of the 142 rows have no pattern; their
   indirect rect lists stay dropped. The other skipped overlays (mspeed, mop, tmem, uintps, psni, csov) need their
   measured lists and are not built.
+- **Frame rate:** the title asks `SetFrameIntervalX` for 33,333 us (0x8235, the user's log: 30 frames/s), and
+  `XboxPresentation`'s pacer (d3d12_vulkan/shims/xbox_present.cpp, built into this binary) keeps it. New
+  `LEONIDA_FRAME_INTERVAL_US=N` (4,000..100,000) makes the pacer keep N instead, logging both once. The title is told
+  nothing; its frame events come at N. The existing `LEONIDA_PRESENT_UNCAP=1` removes the cap (unpaced, the title
+  ticked at 40-60 Hz, and the intro movie's frames went out 1-6 ticks apart: `frame_pacing_enabled`'s note).
+  `tools/play.sh --fps 30|60|unlocked` sets them. Not run: whether the game's simulation stays right above 30. The
+  world runs far below 30 on the Air (2-16 frames/s in these logs), so it only shows in menus and loading screens.
+  Checked here: xbox_present.cpp syntax-only. Its one error is there without this change too (`GetEnvironmentVariableW`
+  with a 4-byte wchar_t on Linux).
 - **Launcher (tools/play.sh):** with 1.5 GiB (scaled) or more compressed before the start, it warns and names the
   apps holding the most memory by `top`'s count (compressed pages included; a browser's helpers summed; kernel_task
   and WindowServer left out); exit 6 now gets its own message with the same list.

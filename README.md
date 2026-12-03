@@ -149,7 +149,12 @@ shows frame time and memory (F1 cycles it, F2 hides it). F3 switches the upscale
 temporal (the default), MetalFX spatial (no ghosting in motion), bilinear (a plain stretch, the least GPU time); the
 window's title shows the one in use. `--upscaler temporal|spatial|bilinear|fsr4` picks it at start (fsr4 is the
 game's own, and F3 does nothing under it). On a MacBook the F keys need Fn. Ray tracing is off on the Metal path:
-the layer reports none to the game. State, saves and logs go to `run/play` (`--run-dir`).
+the layer reports none to the game.
+
+The game paces itself at 30 frames a second. `--fps 60` paces it at 60 instead, and `--fps unlocked` takes the cap
+off (frames as fast as the Mac renders them; the intro movie then plays unevenly). That only shows where the Mac
+keeps up, in the menus and loading screens: the world runs well below 30 today. Whether the game's own timing stays
+right above 30 has not been checked. State, saves and logs go to `run/play` (`--run-dir`).
 
 On a MacBook Air the launcher switches to an Air mode by itself (`PLAY_AIR=1` or `PLAY_AIR=0` forces it on or off):
 the Series S console profile, which uses less memory and renders at a lower resolution, and a GPU command-buffer limit
