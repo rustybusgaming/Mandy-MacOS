@@ -103,6 +103,15 @@ That should bring the store from about 5 h to about 2 h (scaling was measured to
 estimate). `--jobs N` sets the count for every stage yourself, `SETUP_RAM_GOVERNOR=0` turns the governor off, and
 `--dry-run` prints the budget and the jobs it would use.
 
+While it runs, each stage prints a line such as `[7/14 store-batch] started; this stage about 3h 15min; setup about
+4h 20min left, done around 06:40`, and the shader store's own lines add a percentage and the time left. The
+estimates come from an M4 Pro scaled to your job counts, and `--dry-run` prints the whole plan. When setup finishes or
+stops, macOS shows a notification (`SETUP_NOTIFY=0` turns it off).
+
+The game and setup's outputs can live on an external drive (APFS for `--data`). Setup and the launcher check that the
+drive is connected before they start and say so when it is not; with the drive unplugged, writing to its path would
+make an ordinary folder of that name on the Mac's own disk and break every saved path.
+
 Some overlays and the pipeline cache are built from lists of shader names and pipelines recorded while the game ran
 (`--lists DIR`). Those lists come from the game and are not in this repository. Without them setup builds the base
 store and the overlays it can find by itself; the first runs are then slower and the world stays dark for a minute or
@@ -119,6 +128,12 @@ tools/play.sh --dry-run   # the checks, guards, environment and command, without
 The window stays black for 15-40 s while it boots. Keyboard: W/A/S/D move, I/J/K/L camera, Space or Return = A,
 Backspace = B, Escape = pause, arrows = D-pad; a controller works too; `GTA6RT_MOUSE=on` for mouse look. The overlay
 shows frame time and memory (F1 cycles it, F2 hides it). State, saves and logs go to `run/play` (`--run-dir`).
+
+On a MacBook Air the launcher switches to an Air mode by itself (`PLAY_AIR=1` or `PLAY_AIR=0` forces it on or off):
+the Series S console profile, which uses less memory and renders at a lower resolution, and a GPU command-buffer limit
+scaled to the GPU's cores, since an Air's GPU takes longer for the same work than the 20-core M4 Pro the 2 s limit was
+set on. No Air has run it yet. On every Mac the launcher watches macOS's thermal state every 10 s, logs its changes,
+and says so in the terminal when the Mac gets hot enough to slow itself down (`thermal state serious`).
 
 The launcher refuses to start on a Mac without Apple silicon, without Rosetta, on a macOS older than the binary needs,
 or with less than 24 GB (`--force` starts anyway, untested). It runs the game with the guards every test run here
