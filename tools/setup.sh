@@ -128,8 +128,9 @@ else
     sjobs=$jobs
     jobs_how="--jobs $jobs"
 fi
-# jobs: the shader store (batch.py follows the governor). sjobs: every stage the governor cannot steer. Per tool: the
-# stages that ran 2 jobs take up to 4, pipeline prebuilds (prepare_shaders, Metal's compile service) up to 8.
+# jobs: the shader store (batch.py follows the governor). sjobs: the stages the governor cannot steer that hold the most
+# memory. Per tool, from every core: the stages that ran 2 jobs (mesh compiles and probes) up to 6, pipeline prebuilds
+# (prepare_shaders, Metal's compile service) up to 8.
 # The translator (corpus) splits its work into one fixed shard a job: every core, but at most 6 under 32 GiB, the count
 # measured on a 24 GB Mac (the RAM governor does not reach it). An explicit --jobs is taken as given.
 cjobs=$sjobs
@@ -138,8 +139,8 @@ if [ "${jobs_how#auto}" != "$jobs_how" ]; then
     [ "$(setup_mem_gib)" -lt 32 ] && [ "$cjobs" -gt 6 ] && cjobs=6
 fi
 pcores=$(setup_pcores)
-side=$sjobs; [ "$side" -gt 4 ] && side=4
-pjobs=$sjobs; [ "$pjobs" -gt 8 ] && pjobs=8
+side=$jobs; [ "$side" -gt 6 ] && side=6
+pjobs=$jobs; [ "$pjobs" -gt 8 ] && pjobs=8
 bjobs=$sjobs
 abspath() { (cd "$(dirname "$1")" 2>/dev/null && echo "$(pwd)/$(basename "$1")") || echo "$1"; }
 [ -n "$package" ] && package="$(abspath "$package")"
