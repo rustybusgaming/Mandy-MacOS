@@ -25,6 +25,9 @@
 #   (GTA6RT_METAL_DRAW_WAIT=0): the world keeps moving and things appear once their pipeline is ready, instead of
 #   freezing. Compute passes still wait. Experimental: skipping both broke world entry in 5 of 5 developer runs
 #   (d3d12_metal/STATUS.md, round 16); skipping draws alone was not measured. Off by default.
+# --compile-threads N (or PLAY_COMPILE_THREADS; 1..8): pipelines compiled at once while the game plays (default 3,
+#   GTA6RT_METAL_COMPILE_THREADS). More finishes a new area's compute pipelines sooner while the world waits for
+#   them, but each compile in flight is a Metal compiler process with its own memory. Not measured.
 # --run-dir DIR: writable state (saves, settings, pipeline archive, logs); default run/play in this checkout.
 # --import-saves DIR: import a save set first (host/tools/s3_import_saves.py) into the run dir.
 # --force: start on a Mac with less than 24 GB of memory (untested; likely to end on the guards).
@@ -41,7 +44,7 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 port="$(cd "$here/.." && pwd)"
 
-gpu=metal; dry=0; force=0; run_dir="${PLAY_RUN_DIR:-}"; import=""; pass=(); upscaler="${PLAY_UPSCALER:-}"; fps="${PLAY_FPS:-}"; pop_in="${PLAY_POP_IN:-0}"
+gpu=metal; dry=0; force=0; run_dir="${PLAY_RUN_DIR:-}"; import=""; pass=(); upscaler="${PLAY_UPSCALER:-}"; fps="${PLAY_FPS:-}"; pop_in="${PLAY_POP_IN:-0}"; compile_threads="${PLAY_COMPILE_THREADS:-}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --vulkan) gpu=vulkan ;;
@@ -53,7 +56,8 @@ while [ $# -gt 0 ]; do
         --upscaler) upscaler="$2"; shift ;;
         --fps) fps="$2"; shift ;;
         --pop-in) pop_in=1 ;;
-        -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --compile-threads) compile_threads="$2"; shift ;;
+        -h|--help) sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         --) shift; pass+=("$@"); break ;;
         *) pass+=("$1") ;;
     esac
@@ -231,6 +235,11 @@ if [ "$gpu" = metal ]; then
         *) fail "--upscaler is temporal, spatial, bilinear or fsr4, not $upscaler" ;;
     esac
     [ "$pop_in" = 1 ] && setenv GTA6RT_METAL_DRAW_WAIT 0
+    case "${compile_threads:-}" in
+        '') ;;
+        [1-8]) setenv GTA6RT_METAL_COMPILE_THREADS "$compile_threads" ;;
+        *) fail "--compile-threads is 1..8, not $compile_threads" ;;
+    esac
     unset GTA6RT_METAL_GPU_ERRORS
     [ "${PLAY_METAL_POOL:-1}" = 0 ] && setenv GTA6RT_METAL_TITLE_POOL 0
 fi
