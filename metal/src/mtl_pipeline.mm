@@ -1229,6 +1229,25 @@ bool exists(const std::string& path) {
     return ::stat(path.c_str(), &sb) == 0;
 }
 
+// A shard's size and modification time, "size sec.nsec", or empty when it cannot be read.
+std::string file_stamp(const std::string& path) {
+    struct stat sb {};
+    if (::stat(path.c_str(), &sb) != 0) return {};
+    char line[96];
+    std::snprintf(line, sizeof line, "%lld %lld.%09ld", static_cast<long long>(sb.st_size),
+                  static_cast<long long>(sb.st_mtimespec.tv_sec), static_cast<long>(sb.st_mtimespec.tv_nsec));
+    return line;
+}
+
+// GTA6RT_METAL_ARCHIVE_REHASH=1: hash every shard at every start, as before <shard>.verified existed.
+bool rehash_every_start() {
+    static const bool on = [] {
+        const char* v = std::getenv("GTA6RT_METAL_ARCHIVE_REHASH");
+        return v && *v == '1';
+    }();
+    return on;
+}
+
 bool write_text_atomic(const std::string& path, const std::string& text) {
     const std::string tmp = path + "." + std::to_string(::getpid()) + ".tmp";
     {
@@ -1452,7 +1471,14 @@ Status MetalDevice::open_pipeline_cache(const PipelineCacheDesc& desc, std::stri
         const std::string recorded = read_text(path + ".key");
         if (recorded.rfind(key, 0) != 0 || recorded.find('\n') != key.size()) continue;
         NSError* le = nil;
-        const bool intact = recorded.substr(key.size()) == content_line(path);
+        // <shard>.verified holds the size and modification time the shard had when its content hash last matched its
+        // .key file; with the same stamp it is not read again. Reading and hashing every shard at every start took
+        // 38-56 s for 1.5-2.2 GB on a MacBook Air (an external drive, cold). A rewritten or truncated shard has another
+        // size or time and is hashed as before.
+        const std::string stamp = file_stamp(path);
+        const bool trusted = !rehash_every_start() && !stamp.empty() && read_text(path + ".verified") == stamp;
+        const bool intact = trusted || recorded.substr(key.size()) == content_line(path);
+        if (intact && !trusted && !stamp.empty()) write_text_atomic(path + ".verified", stamp);
         id<MTLBinaryArchive> a = intact ? open_file(device_, path, &le) : nil;
         if (!intact) le = [NSError errorWithDomain:@"gta6rt" code:1 userInfo:@{NSLocalizedDescriptionKey : @"size or content hash differs from its .key file (or none recorded)"}];
         if (!a) {

@@ -830,7 +830,7 @@ EOF
         if [ "$dry" = 1 ]; then
             note "moves $ra/gta6rt-*.metalarchive (and their .key files) into $old: the tier holds them now"
         else
-            for f in "$ra"/gta6rt-*.metalarchive "$ra"/gta6rt-*.metalarchive.key; do
+            for f in "$ra"/gta6rt-*.metalarchive "$ra"/gta6rt-*.metalarchive.key "$ra"/gta6rt-*.metalarchive.verified; do
                 [ -e "$f" ] || continue
                 mkdir -p "$old" && mv "$f" "$old/" && n=$((n + 1))
             done
