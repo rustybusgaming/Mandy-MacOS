@@ -556,10 +556,24 @@ st_ov_mspeed() {
 }
 
 st_ov_rectvs() {
-    local f; f="$(names_for rectvs.names vs)" || { skip "no rectvs.names in --lists"; return 0; }
+    local f sel=()
+    if f="$(names_for rectvs.names vs)"; then
+        sel=(--names-file "$f")
+    elif [ "$sample" -gt 0 ]; then
+        skip "no rectvs.names in --lists"
+        return 0
+    else
+        # Without the list, the vertex shaders of the families the round-12 overlay was made of (d3d12_metal/STATUS.md,
+        # "Round 12, exposure / lighting worker"; rect_vs.py's REGEX arguments, which made the first 107 rows). Without
+        # them every rect-list pipeline falls back to cpu_rewrite and every indirect rect-list draw is dropped:
+        # TiledLighting (all 180 material classes) never runs, and the lit scene is whatever its memory held (black
+        # blocks, white wash, non-finite texels: lighting that flickers from frame to frame).
+        sel=('Tiled(Lighting|Weathering|HairBlur|Upscale)' 'TileGrid' 'screenTransform' 'VS_Blit_')
+        note "no rectvs.names in --lists: the vertex shaders by family (TiledLighting, TileGrid, TiledWeathering, TiledHairBlur, TiledUpscale, screenTransform, VS_Blit)"
+    fi
     link_out expo-x86_64
     run mkdir -p "$port/build/expo-x86_64/rectvs"
-    run "$py" -I "$D/rect_vs.py" "$port/build/expo-x86_64/rectvs" --names-file "$f"
+    run "$py" -I "$D/rect_vs.py" "$port/build/expo-x86_64/rectvs" "${sel[@]}"
 }
 
 st_ov_mop() {

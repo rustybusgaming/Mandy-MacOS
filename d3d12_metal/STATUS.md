@@ -73,6 +73,17 @@ stand-ins for the Mach declarations); `metal_context.cpp`'s one error there is t
   prepare_shaders waits while a gta6rt runs) with the setup's prepare jobs (8 on the Air). Estimate (I): about 2,700
   kernels at about 6 s each cold (the world tier's 2,121 pipelines in 70 min at 3 jobs), 45 min-1.5 h, about 1 GiB of
   shards; opening the shards adds a few seconds at start (2.5 GB took 7.7-8.9 s, round 8). Not built or run on a Mac.
+- **Lighting (the user: "the lighting in the intro is tweaking"):** that setup had no `--lists`, so 7 of the 9
+  default overlays were skipped. The fourth run loaded only `mcc-x86_64` and `d3d12_metal-msl-overrides`. Among the
+  missing was round 12's `build/expo-x86_64/rectvs`, so `build_rect` logged "rect wrapper impossible ... no MSL
+  source" for the TiledWeathering, screenTransform and VS_Blit vertex shaders (16 lines, its cap). That is round 12's
+  state: every indirect rect-list draw dropped, so TiledLighting (all 180 material classes), SSSResolve and the
+  indirect-light composite never ran, and the lit scene was whatever its memory held. Inferred, not seen: that is the
+  flicker. `tools/setup.sh`'s `ov-rectvs` now builds the overlay without `rectvs.names`, by `rect_vs.py`'s REGEX
+  arguments for the families round 12 named (`Tiled(Lighting|Weathering|HairBlur|Upscale)`, `TileGrid`,
+  `screenTransform`, `VS_Blit_`). The "passthroughs seen drawing rect lists" of the 142 rows have no pattern; their
+  indirect rect lists stay dropped. The other skipped overlays (mspeed, mop, tmem, uintps, psni, csov) need their
+  measured lists and are not built.
 - **Launcher (tools/play.sh):** with 1.5 GiB (scaled) or more compressed before the start, it warns and names the
   apps holding the most memory by `top`'s count (compressed pages included; a browser's helpers summed; kernel_task
   and WindowServer left out); exit 6 now gets its own message with the same list.
