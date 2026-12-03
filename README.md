@@ -95,12 +95,14 @@ on another disk. Your game files are only read, never copied.
 
 Setup keeps its own memory under a budget, a third of your Mac's by default (8 GiB on 24 GB; `--max-ram GIB` sets it),
 and runs as many compile jobs as fit in it. Most shaders compile in about 80 MB, a few need 1-6 GB. So during the
-shader store (the 5 h stage) up to one job per core runs (12 on a 14-core M4 Pro). A governor measures what setup's
-processes use every 2 s, holds new jobs back while they are over the budget or the Mac is short of memory, and adds
-them back when they are under 60% of it; its changes go to `build/setup/setup.log` as `[ram]` lines. The other
-stages, which cannot be steered while they run, get as many jobs as the budget holds at 1.5 GiB each (5 on 24 GB).
-That should bring the store from about 5 h to about 2 h (scaling was measured to 4 jobs; beyond that it is an
-estimate). `--jobs N` sets the count for every stage yourself, `SETUP_RAM_GOVERNOR=0` turns the governor off, and
+shader store (the 5 h stage) one job per core runs, efficiency cores included (14 on a 14-core M4 Pro, 8 on a
+MacBook Air). A governor measures what setup's processes use every 2 s, holds new jobs back while they are over the
+budget or the Mac is short of memory, and adds them back when they are under 60% of it; its changes go to
+`build/setup/setup.log` as `[ram]` lines. The shader translator gets one job per core too, at most 6 on a Mac with
+less than 32 GB (the count measured on 24 GB). The other stages, which cannot be steered while they run, get as many
+jobs as the budget holds at 1.5 GiB each (5 on 24 GB). The time estimates count efficiency cores at half speed: about
+1h 40min for the store on a 14-core M4 Pro, about 3h 15min on an 8-core MacBook Air (scaling was measured to 4 jobs;
+beyond that it is an estimate, and a fanless Air slows down as it heats up). `--jobs N` sets the count for every stage yourself, `SETUP_RAM_GOVERNOR=0` turns the governor off, and
 `--dry-run` prints the budget and the jobs it would use.
 
 While it runs, each stage prints a line such as `[7/14 store-batch] started; this stage about 3h 15min; setup about
