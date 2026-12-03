@@ -557,6 +557,16 @@ ReplayResult metal_replay(const CommandList& list, gpu::CommandList& out, MetalC
                           std::vector<label::Write>* labels = nullptr,
                           std::vector<std::unique_ptr<gpu::Buffer>>* temps = nullptr);
 
+// Before a submission is replayed: makes the Metal pipeline of every draw and dispatch in `lists` that has none yet
+// (each PSO's ensure, as replay does at its first use) and moves every one still waiting for a compile thread to the
+// demand queue. Replay waits for a pipeline still compiling at its use (GTA6RT_METAL_COMPUTE_WAIT / _DRAW_WAIT), and
+// a pipeline is otherwise only made at that use, so a submission that meets N new pipelines built them one after
+// another while the title's thread waited: with no world tier (a MacBook Air's first run into the world) one
+// ExecuteCommandLists took 8.5 s and the main loop stalled past the title's 30 s watchdog, 1-2 builds running at a
+// time with 3 compile threads idle. Started here, they build together, and each use waits only for what is left of
+// its own build. GTA6RT_METAL_PIPELINE_LOOKAHEAD=0 turns it off.
+void metal_start_pipelines(std::span<const CommandList* const> lists, MetalContext& context);
+
 // A D3D12 queue: QueueHolds holder over a gpu::Queue (the Vulkan path's VulkanQueue minus layouts).
 class MetalQueue : private QueueHolds<gpu::Fence*>::Holder {
 public:

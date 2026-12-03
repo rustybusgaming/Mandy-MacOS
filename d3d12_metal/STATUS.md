@@ -1,5 +1,54 @@
 # port/d3d12_metal status (round 7)
 
+## 2026-12-03, off-Mac session (3): a submission's new pipelines start compiling together (look-ahead); the first world entry on a MacBook Air
+
+Unbuilt and unrun on a Mac: written from one user's log and checked here with a syntax-only compile (clang 18, libc++,
+stand-ins for the Mach declarations); `metal_context.cpp`'s one error there is the macOS-only `pthread_setname_np`.
+
+- **The log (M, one run, MacBook Air, 8 CPU cores, 10 GPU cores, 24 GB, Series S profile, no world tier, the
+  first run with the translated shaders):** menus at 30 frames/s, world entry at 231.6 s, 16.6 frames/s at world+5 s,
+  0 frames/s from world+10 s. Every first use waited (205 first-use waits, longest 3,161 ms, `library/lib_cs_01850`;
+  compute 122 waits 30.9 s, draws 106 waits 28.2 s), 1-2 compiles running at a time, ExecuteCommandLists up to 8.48 s,
+  `submit phases` 0.24 submissions/s. At world+56 s the title's own hang watchdog ended the process (the access
+  violation at exe+0x23cf683 called from exe+0x2215c35, thread `guest@142215ea0`: 30 s without a main-loop tick).
+  Memory was not the limit: footprint 8,146 MiB, machine wired 6,758 MiB at world entry, no swap.
+- **Why serial (I, from the code):** a PSO's Metal pipeline is made at its first use in replay (`ensure`), which queues
+  its compile and returns; the use then waits for it (`GTA6RT_METAL_COMPUTE_WAIT` / `_DRAW_WAIT`, round 16: skipping
+  broke 5 of 5 world entries). The next use meets the next new pipeline only after that, so a submission's new
+  pipelines built one after another on a 3-thread compile queue.
+- **What changed (default, `GTA6RT_METAL_PIPELINE_LOOKAHEAD=0` off; off too under `GTA6RT_METAL_FORCE_SKIP`):**
+  `metal_start_pipelines` (metal_replay.cpp), called by `MetalQueue::execute_now` before the first list is replayed,
+  walks every list of the submission: for each draw, indirect draw, dispatch and indirect dispatch it makes the PSO's
+  Metal pipeline when it has none (`ensure`, as replay would at the use; for a rect-list draw with a triangle PSO the
+  rectangle variant too, `ensure_rect`) and moves every pipeline still waiting for a compile thread to the demand
+  queue (`precompile`). Replay is unchanged and still waits at each use, now only for what is left of that build,
+  while the compile threads (and the waiting thread, which builds an unclaimed pipeline itself) work on the rest.
+  The waits line adds `started before their first use by the submission look-ahead: N made, M queued at demand`.
+- **Expected (I):** with 3 compile threads plus the waiting thread, a submission's stall about 1/3-1/4 of the serial
+  one when it meets several new pipelines; no change when it meets one, or once a world tier has them built. Not
+  measured. To check: the waits line's totals and `longest`, `submit phases` at world+10-60 s, and that frames keep
+  coming, against the log above.
+- **Launcher (tools/play.sh):** passes the translated shaders' folder as `LEONIDA_SHADERS` (the run above was the first
+  with them: before, every pipeline was refused and nothing was drawn) and `--title-watchdog off` by default
+  (`PLAY_TITLE_WATCHDOG=on` arms it), so a stall while pipelines compile no longer ends the run.
+- **Second run (M, same Mac, the binary before the look-ahead, watchdog off):** the manifest held 230 pipelines, the
+  archive answered 263 and missed 60; world entry at 169.2 s (62 s sooner), then 0 frames/s from world+13 s to the
+  end of the log at world+108 s (no crash; the log stops). One submission's replay took 31.9 s. Waits: draws 151 for
+  27.9 s, 0.8-1.8 s each, nearly all `*TiledWeathering*` PSOs drawn as indirect rect lists; then compute 114 for 61.2 s,
+  single `library/lib_cs_*` builds of 2.8, 5.3, 13.4 and 21.5 s (large libraries compiled cold on the Air).
+- **Rect-list waits (default, `GTA6RT_METAL_RECT_BASE_WAIT=1` the old waits):** a rect-list draw with a triangle PSO
+  draws with the rectangle variant (`bind_draw_state`), but `Replay::graphics` first waited for the PSO's own
+  pipeline, which that draw never uses; now it does not. And the backend draws an indirect rect list only through the
+  vertex-stage expansion (`Encoder::indirect_rect` drops it in `cpu_rewrite` mode, which `build_rect` picks when the
+  vertex library has no MSL source, as every library `create_library_metallib` makes from the store); the mode is known
+  when the variant is made, so
+  such a draw is now skipped in replay (`not_implemented`, named in the work report) before its wait. Nothing that
+  was drawn before is skipped: those draws were dropped by the backend. The look-ahead follows the same rules. The
+  TiledWeathering PSOs' base and variant pipelines are still made and compiled (at demand: `CompileQueue::enqueue`
+  only raises a priority), but nothing waits for them.
+- **Expected (I):** the second run's 27.9 s of draw waits mostly gone; the large compute builds remain until the
+  archive or a world tier holds them (each run adds what it compiled: 263 archive hits in the second run).
+
 ## 2026-12-02, off-Mac session (2): pipeline-state views ~1.2 KiB smaller each (~100 MiB of the footprint); shader libraries dropped while unused
 
 Unbuilt, as the section below: written without a Mac.
