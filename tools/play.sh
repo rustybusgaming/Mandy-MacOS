@@ -16,7 +16,12 @@
 # --import-saves DIR: import a save set first (host/tools/s3_import_saves.py) into the run dir.
 # --force: start on a Mac with less than 24 GB of memory (untested; likely to end on the guards).
 # PLAY_METAL_POOL=0: the title pool off (no world geometry, about 2 GiB less wired memory).
-# Exit codes: 3 GPU error, 4 footprint cap, 5 command buffer over 2 s, 137 stopped by a guard here.
+# MacBook Air mode (on by itself on a MacBook Air; PLAY_AIR=1 / PLAY_AIR=0 forces it on / off): the Series S console
+#   profile (less game memory, lower render resolution), and a command-buffer limit scaled to the GPU's cores (an
+#   Air's GPU takes longer for the same work than the 20-core M4 Pro the 2 s limit was set on).
+# Every run: the Mac's thermal state (macOS's own: nominal, fair, serious, critical) every 10 s, changes in the log and,
+#   from serious on, here: a hot Mac slows itself down. The drives the game and setup's files are on must be connected.
+# Exit codes: 3 GPU error, 4 footprint cap, 5 command buffer over the limit, 137 stopped by a guard here.
 here="$(cd "$(dirname "$0")" && pwd)"
 port="$(cd "$here/.." && pwd)"
 
@@ -29,7 +34,7 @@ while [ $# -gt 0 ]; do
         --force) force=1 ;;
         --run-dir) run_dir="$2"; shift ;;
         --import-saves) import="$2"; shift ;;
-        -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         --) shift; pass+=("$@"); break ;;
         *) pass+=("$1") ;;
     esac
@@ -38,7 +43,11 @@ done
 
 fail() { echo "play.sh: $1" >&2; exit "${2:-1}"; }
 warn() { echo "play.sh: warning: $1" >&2; }
+# shellcheck source=setup/drives.sh
+. "$here/setup/drives.sh"
 
+# setup --data puts build/ on another drive (build/ is then a link): unplugged, the config below cannot be read.
+setup_check_drives "setup's build folder=$port/build" "the run folder=$run_dir" || exit 1
 config="${PLAY_CONFIG:-$port/build/setup/config.sh}"
 SETUP_PACKAGE=""; SETUP_EXE=""; SETUP_BIN=""; GTA6RT_SOURCE_ROOT_CFG=""; SPIRV_CFG=""; HISTORY_CFG=""
 if [ -f "$config" ]; then
@@ -57,6 +66,8 @@ if [ -f "$config" ]; then
 fi
 exe="${PLAY_EXE:-$SETUP_EXE}"
 package="${PLAY_PACKAGE:-$SETUP_PACKAGE}"
+setup_check_drives "the game package=$package" "the game executable=$exe" "the game binary=${PLAY_METAL_BIN:-$SETUP_BIN}" \
+    "the translated shaders=$SPIRV_CFG" "the streaming history=$HISTORY_CFG" || exit 1
 [ -n "$exe" ] && [ -n "$package" ] || fail "no game paths: run tools/setup.sh --package DIR --exe FILE first, or set PLAY_EXE and PLAY_PACKAGE"
 [ -f "$exe" ] || fail "the executable $exe does not exist"
 [ -d "$package" ] || fail "the package folder $package does not exist"
@@ -99,6 +110,29 @@ else
     [ -n "${LEONIDA_SHADERS:-}" ] || warn "LEONIDA_SHADERS is not set: every pipeline with a shader fails on the Vulkan path"
 fi
 
+# ---- MacBook Air mode ----
+model=$(system_profiler SPHardwareDataType 2>/dev/null | awk -F': ' '/Model Name/ {print $2; exit}')
+gpu_cores=$(ioreg -rc AGXAccelerator 2>/dev/null | awk -F'= ' '/"gpu-core-count"/ {print $2 + 0; exit}')
+air=0
+case "$model" in *"MacBook Air"*) air=1 ;; esac
+case "${PLAY_AIR:-}" in 0|1) air=$PLAY_AIR ;; esac
+[ "$gpu" = metal ] || air=0
+air_args=(); cb_default=2000; air_note=""
+if [ "$air" = 1 ]; then
+    case " ${pass[*]} " in
+        *" --console-profile "*) ;;
+        *) [ -z "${LEONIDA_CONSOLE_PROFILE:-}" ] && air_args=(--console-profile series-s) ;;
+    esac
+    if [ "${gpu_cores:-0}" -gt 0 ] 2>/dev/null; then
+        cb_default=$((2000 * 20 / gpu_cores))
+        [ "$cb_default" -lt 2000 ] && cb_default=2000
+        [ "$cb_default" -gt 4000 ] && cb_default=4000
+    else
+        cb_default=3000
+    fi
+    air_note="MacBook Air mode (${model:-PLAY_AIR=1}, ${gpu_cores:-?} GPU cores): $([ ${#air_args[@]} -gt 0 ] && echo "Series S profile, ")command buffers up to $cb_default ms; PLAY_AIR=0 turns it off"
+fi
+
 set_env=()
 setenv() { export "$1=$2"; set_env+=("$1"); }
 setenv GTA6RT_SOURCE_ROOT "$source_root"
@@ -107,6 +141,7 @@ setenv LEONIDA_SAVE_DIR "$run_dir/saves"
 [ -n "$SPIRV_CFG" ] && [ -z "${GTA6RT_METAL_SPIRV:-}" ] && setenv GTA6RT_METAL_SPIRV "$SPIRV_CFG"
 [ -n "$HISTORY_CFG" ] && [ -f "$HISTORY_CFG" ] && [ -z "${LEONIDA_DSTORAGE_HISTORY:-}" ] && setenv LEONIDA_DSTORAGE_HISTORY "$HISTORY_CFG"
 cmd=("$bin" --exe "$exe" --package "$package" --run-dir "$run_dir" --trace=0 --hud "${GTA6RT_HUD:-min}" --memory-report 30 "${pass[@]}")
+[ ${#air_args[@]} -gt 0 ] && cmd+=("${air_args[@]}")
 
 scale() { echo $((ram_mib * $1 / 24576)); }
 wired_mib() { vm_stat | awk '/wired down/ {gsub(/\./,"",$4); print int($4*16384/1048576)}'; }
@@ -117,7 +152,7 @@ cap=$(scale 14848); [ -n "$heavy" ] && cap=$(scale 13312)
 if [ "$gpu" = metal ]; then
     setenv GTA6RT_GPU metal
     setenv GTA6RT_METAL_FOOTPRINT_CAP_MB "${GTA6RT_METAL_FOOTPRINT_CAP_MB:-$cap}"
-    setenv GTA6RT_METAL_CB_ABORT_MS "${GTA6RT_METAL_CB_ABORT_MS:-2000}"
+    setenv GTA6RT_METAL_CB_ABORT_MS "${GTA6RT_METAL_CB_ABORT_MS:-$cb_default}"
     setenv GTA6RT_METAL_ARCHIVE_DIR "${GTA6RT_METAL_ARCHIVE_DIR:-$run_dir/metal-archive}"
     unset GTA6RT_METAL_GPU_ERRORS
     [ "${PLAY_METAL_POOL:-1}" = 0 ] && setenv GTA6RT_METAL_TITLE_POOL 0
@@ -127,6 +162,7 @@ if [ "$dry" = 1 ]; then
     echo "path: $gpu; binary $bin (needs macOS ${minos:-?}, this Mac $os, $((ram_mib / 1024)) GB)"
     echo "config: $([ -f "$config" ] && echo "$config" || echo none)"
     echo "run dir: $run_dir; log: $log"
+    echo "mac: ${model:-?}, ${gpu_cores:-?} GPU cores; ${air_note:-MacBook Air mode off}"
     [ -n "$import" ] && echo "saves: import $import into $run_dir/saves first"
     if [ "$gpu" = metal ]; then
         echo "guards: footprint cap $GTA6RT_METAL_FOOTPRINT_CAP_MB MiB (heavy job now: ${heavy:-none}); command buffer > $GTA6RT_METAL_CB_ABORT_MS ms ends the run;"
@@ -165,12 +201,38 @@ echo "starting on Metal (footprint cap $GTA6RT_METAL_FOOTPRINT_CAP_MB MiB, wired
 echo "  The window stays black for 15-40 s while it boots, then the menus."
 echo "  In the world: about 2 frames/s; parts of the frame are missing until every pipeline is ready."
 echo "  Keyboard: W/A/S/D move, I/J/K/L camera, Space/Return = A, Backspace = B, Escape = pause; GTA6RT_MOUSE=on for the mouse."
+[ -n "$air_note" ] && echo "  $air_note"
+
+# The Mac's thermal state (NSProcessInfo: 0 nominal, 1 fair, 2 serious, 3 critical) from a five-line helper built once
+# into the run dir with the system's clang; nothing is watched if it cannot be built.
+thermal_bin="$run_dir/tools/thermal_state"
+if [ ! -x "$thermal_bin" ]; then
+    mkdir -p "$run_dir/tools"
+    printf '%s\n' '#include <stdio.h>' '#import <Foundation/Foundation.h>' \
+        'int main(void) { printf("%ld\n", (long)NSProcessInfo.processInfo.thermalState); return 0; }' |
+        clang -x objective-c -framework Foundation -o "$thermal_bin" - 2>/dev/null || thermal_bin=""
+fi
 "${cmd[@]}" >"$log" 2>&1 &
 pid=$!
 trap 'kill -9 $pid 2>/dev/null' INT TERM HUP
 (
     seen=0
+    tick=0; thermal_last=0
+    thermal_names=(nominal fair serious critical)
     while kill -0 $pid 2>/dev/null; do
+        tick=$((tick + 1))
+        if [ -n "$thermal_bin" ] && [ $((tick % 40)) = 1 ]; then
+            t=$("$thermal_bin" 2>/dev/null)
+            case "$t" in [0-3])
+                if [ "$t" != "$thermal_last" ]; then
+                    echo "[play] thermal state ${thermal_names[$t]} at $(date +%T)" >>"$log"
+                    [ "$t" -ge 2 ] && [ "$t" -gt "$thermal_last" ] &&
+                        echo "the Mac is running hot (thermal state ${thermal_names[$t]}): macOS slows it down until it cools, so frame rates drop"
+                    thermal_last=$t
+                fi
+                ;;
+            esac
+        fi
         w=$(wired_mib)
         m=$(machine_mib)
         if [ "$w" -ge "$wired_stop" ] || [ "$m" -gt "$machine_stop" ]; then

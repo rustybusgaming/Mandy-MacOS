@@ -285,7 +285,11 @@ def main():
                 new += 0 if r.get("cached") else 1
                 if n % 200 == 0 or r["status"] not in ("ok",) and not r.get("cached"):
                     el = time.monotonic() - t0
-                    print(f"{n}/{len(todo)} {el:.0f}s new {new} ({3600 * new / max(el, 1e-9):.0f}/h) {r['status']} {r['stem'][:60]} "
+                    # Time left at the rate so far (rough: compute shaders cost ~10x the others, and they are not
+                    # spread evenly through the order).
+                    left_min = (len(todo) - n) * el / max(n, 1) / 60
+                    print(f"{n}/{len(todo)} ({100 * n / max(len(todo), 1):.0f}%, about {left_min:.0f} min left) {el:.0f}s "
+                          f"new {new} ({3600 * new / max(el, 1e-9):.0f}/h) {r['status']} {r['stem'][:60]} "
                           f"{r.get('error', '')[:100]}", flush=True)
             if a.max_seconds and time.monotonic() - t0 > a.max_seconds:
                 stop = True

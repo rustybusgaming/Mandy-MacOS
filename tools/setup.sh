@@ -30,6 +30,8 @@ S="$port/shaderc_msl/tools"
 D="$port/d3d12_metal/tools"
 # shellcheck source=setup/jobs.sh
 . "$here/setup/jobs.sh"
+# shellcheck source=setup/drives.sh
+. "$here/setup/drives.sh"
 
 STAGES="preflight binaries corpus bcpack store-pairs store-fit store-batch store-routes ov-mspeed ov-rectvs ov-mop ov-tmem ov-mcc ov-overrides ov-uintps ov-psni ov-csov ov-sstruct ov-a64 ov-ednk ov-edni catalog tier rehash defaults-check config"
 
@@ -60,6 +62,35 @@ tier|1.5-3 h cold at 3 jobs (2,121 world pipelines took 70 min)|3.1 GiB|M part, 
 rehash|about 1 h 40 min at 3 jobs (libraries 49 min + pipelines 52 min, estimated from a measured sample)|3-5 GiB|M sample, I total
 defaults-check|under 1 s|0|M
 config|under 1 s|0|M'
+
+# For the progress lines and the plan: stage|seconds|the job count those seconds are for (0: they do not scale)|the
+# job count this run gives the stage. From COSTS above (middle of each range); rough, and from an M4 Pro.
+ESTIMATES='preflight|1|0|-
+binaries|120|0|-
+corpus|10800|3|cjobs
+bcpack|300|0|-
+store-pairs|60|0|-
+store-fit|180|3|sjobs
+store-batch|70500|1|jobs
+store-routes|2700|0|-
+ov-mspeed|600|2|side
+ov-rectvs|90|0|-
+ov-mop|60|0|-
+ov-tmem|210|0|-
+ov-mcc|900|2|side
+ov-overrides|450|2|side
+ov-uintps|2159|1|side
+ov-psni|3913|1|side
+ov-csov|15660|1|sjobs
+ov-sstruct|900|0|-
+ov-a64|90|0|-
+ov-ednk|450|2|side
+ov-edni|163|1|sjobs
+catalog|10|0|-
+tier|8100|3|pjobs
+rehash|6000|3|sjobs
+defaults-check|1|0|-
+config|1|0|-'
 
 usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-64}"; }
 
@@ -103,7 +134,7 @@ cjobs=$sjobs
 side=$sjobs; [ "$side" -gt 4 ] && side=4
 pjobs=$sjobs; [ "$pjobs" -gt 8 ] && pjobs=8
 bjobs=$sjobs
-abspath() { (cd "$(dirname "$1")" 2>/dev/null && echo "$(pwd)/$(basename "$1")"); }
+abspath() { (cd "$(dirname "$1")" 2>/dev/null && echo "$(pwd)/$(basename "$1")") || echo "$1"; }
 [ -n "$package" ] && package="$(abspath "$package")"
 [ -n "$exe" ] && exe="$(abspath "$exe")"
 [ -n "$lists" ] && lists="$(abspath "$lists")"
@@ -115,6 +146,10 @@ fi
 if [ -z "$data" ]; then
     [ -f "$state/data" ] && data="$(cat "$state/data")" || data="$port/build"
 fi
+# Before anything is written: every drive the paths name must be connected (tools/setup/drives.sh). Writing to
+# /Volumes/NAME with the drive unplugged would make a folder of that name on this Mac's own disk.
+setup_check_drives "setup's build folder=$port/build" "the game package=$package" "the game executable=$exe" \
+    "setup's data folder=$data" "the --lists folder=$lists" "the --tier-from folder=$tier_from" || exit 1
 [ "$dry" = 1 ] || mkdir -p "$data" 2>/dev/null
 data="$(cd "$data" 2>/dev/null && pwd || echo "$data")"
 
@@ -160,6 +195,29 @@ run() {
 note() { [ "$dry" = 1 ] && echo "    # $*" || echo "  $*"; }
 list() { [ -n "$lists" ] && [ -s "$lists/$1" ] && echo "$lists/$1"; }
 cost() { echo "$COSTS" | awk -F'|' -v s="$1" '$1 == s {print "time " $2 "; disk " $3 " (" $4 ")"}'; }
+# Seconds stage $1 should take with this run's job counts (ESTIMATES).
+stage_estimate() {
+    echo "$ESTIMATES" | awk -F'|' -v s="$1" -v j="$jobs" -v sj="$sjobs" -v cj="$cjobs" -v sd="$side" -v pj="$pjobs" '
+        $1 == s {
+            n = $4 == "jobs" ? j : $4 == "sjobs" ? sj : $4 == "cjobs" ? cj : $4 == "side" ? sd : $4 == "pjobs" ? pj : 1
+            if (n < 1) n = 1
+            printf "%d\n", ($3 > 0 ? $2 * $3 / n : $2); found = 1
+        }
+        END { if (!found) print 0 }'
+}
+fmt_dur() {
+    local s="$1"
+    if [ "$s" -ge 3600 ]; then printf '%dh %02dmin' $((s / 3600)) $((s % 3600 / 60))
+    elif [ "$s" -ge 60 ]; then printf '%d min' $(((s + 30) / 60))
+    else printf '%d s' "$s"; fi
+}
+clock_in() { date -v+"$1"S '+%H:%M' 2>/dev/null || date -d "+$1 seconds" '+%H:%M'; }
+# A macOS notification (SETUP_NOTIFY=0: none).
+notify() {
+    [ "${SETUP_NOTIFY:-1}" = 0 ] && return 0
+    command -v osascript >/dev/null 2>&1 || return 0
+    osascript -e "display notification \"$2\" with title \"$1\" sound name \"Glass\"" >/dev/null 2>&1 || true
+}
 # The nearest existing directory at or above $1 (a dry run on a fresh clone has no build/ yet).
 existing_dir() { local d="$1"; while [ ! -d "$d" ] && [ "$d" != / ] && [ -n "$d" ]; do d="$(dirname "$d")"; done; echo "${d:-/}"; }
 free_gib() { df -k "$(existing_dir "$1")" | awk 'NR == 2 {print int($4 / 1048576)}'; }
@@ -381,7 +439,20 @@ stop_governor() {
     [ -n "$governor_pid" ] && kill "$governor_pid" 2>/dev/null
     governor_pid=""
 }
-trap stop_governor EXIT
+# At exit: stop the governor; after a real run, a notification that setup finished or where it stopped.
+setup_running=0; current_stage=""; setup_t0=$(date +%s)
+on_exit() {
+    local rc=$?
+    stop_governor
+    [ "$setup_running" = 1 ] || return 0
+    local took=$(($(date +%s) - setup_t0))
+    if [ "$rc" = 0 ]; then
+        notify "VIa setup finished" "Done in $(fmt_dur "$took"). Start the game with tools/play.sh"
+    else
+        notify "VIa setup stopped" "Stopped at ${current_stage:-the start} after $(fmt_dur "$took"). See build/setup/setup.log"
+    fi
+}
+trap on_exit EXIT
 
 st_store_batch() {
     local extra; extra="$(extra_dirs)"
@@ -760,13 +831,31 @@ if [ "$dry" = 1 ]; then
     say "  $jobs jobs the store's 70,500 job-seconds would take $((70500 / jobs / 60)) min with ideal scaling (5 h at 3), plus"
     say "  the time the governor holds jobs back while a large shader compiles"
 fi
+# The plan: the stages this run works on (selected and not done), which of them a dry pass shows will skip themselves
+# (no --lists, nothing to do), and their estimated time at this run's job counts. Plain arrays: macOS runs this with
+# bash 3.2.
+plan_run=(); plan_est=(); plan_secs=0; plan_skip=0
+for s in $STAGES; do
+    selected "$s" || continue
+    [ -f "$state/done/$s" ] && [ "$redo" = 0 ] && [ -z "$only" ] && [ "$dry" = 0 ] && continue
+    e=0
+    if [ "$s" != preflight ] && (dry=1; "st_${s//-/_}" 2>/dev/null) | grep -q "skipped:"; then
+        plan_skip=$((plan_skip + 1))
+    else
+        e=$(stage_estimate "$s")
+    fi
+    plan_run+=("$s"); plan_est+=("$e"); plan_secs=$((plan_secs + e))
+done
+say "  plan: ${#plan_run[@]} stages ($plan_skip of them skip themselves: no --lists, or nothing to do); about $(fmt_dur "$plan_secs") at these job counts, done around $(clock_in "$plan_secs") if started now (rough: stage times from an M4 Pro)"
+[ "$dry" = 0 ] && { setup_running=1; setup_t0=$(date +%s); }
+k=0
 for s in $STAGES; do
     selected "$s" || continue
     fn="st_${s//-/_}"
     if [ "$dry" = 1 ]; then
         st="todo"; [ -f "$state/done/$s" ] && st="done $(cat "$state/done/$s")"
         say ""
-        say "[$s] $st; $(cost "$s")"
+        say "[$s] $st; about $(fmt_dur "$(stage_estimate "$s")") at this run's job counts; $(cost "$s")"
         "$fn"
         continue
     fi
@@ -774,7 +863,12 @@ for s in $STAGES; do
         say "[$s] done $(cat "$state/done/$s"); skipped"
         continue
     fi
-    say "[$s] $(date '+%T') started; $(cost "$s")"
+    current_stage="$s"
+    left=0; i=$k
+    while [ "$i" -lt "${#plan_est[@]}" ]; do left=$((left + plan_est[i])); i=$((i + 1)); done
+    e="${plan_est[$k]:-0}"
+    k=$((k + 1))
+    say "[$k/${#plan_run[@]} $s] $(date '+%T') started; this stage about $(fmt_dur "$e"); setup about $(fmt_dur "$left") left, done around $(clock_in "$left"); $(cost "$s")"
     echo "[$s] $(date '+%F %T') started" >>"$state/setup.log"
     t0=$(date +%s)
     k0=$(outputs_kib)
