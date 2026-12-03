@@ -377,6 +377,9 @@ st_corpus() {
         fi
         return
     fi
+    # make_game.py recognises the game by a version manifest (names and sizes of the package's files), which the
+    # repository does not carry (game data): written from your package, gitignored (tools/setup/version_manifest.py).
+    run "$py" -I "$here/setup/version_manifest.py" "$package" "$exe" "$port/shaders_vk/translator/game"
     run env LLVM_MC="$llvm_mc" "$py" -I "$port/shaders_vk/translator/make_game.py" --game "$corpus/game" --out "$corpus/out" \
         --work "$work" --stages check,shaders --jobs "$cjobs" --no-tui
 }
