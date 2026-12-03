@@ -130,7 +130,14 @@ else
 fi
 # jobs: the shader store (batch.py follows the governor). sjobs: every stage the governor cannot steer. Per tool: the
 # stages that ran 2 jobs take up to 4, pipeline prebuilds (prepare_shaders, Metal's compile service) up to 8.
+# The translator (corpus) splits its work into one fixed shard a job: every core, but at most 6 under 32 GiB, the count
+# measured on a 24 GB Mac (the RAM governor does not reach it). An explicit --jobs is taken as given.
 cjobs=$sjobs
+if [ "${jobs_how#auto}" != "$jobs_how" ]; then
+    cjobs=$jobs
+    [ "$(setup_mem_gib)" -lt 32 ] && [ "$cjobs" -gt 6 ] && cjobs=6
+fi
+pcores=$(setup_pcores)
 side=$sjobs; [ "$side" -gt 4 ] && side=4
 pjobs=$sjobs; [ "$pjobs" -gt 8 ] && pjobs=8
 bjobs=$sjobs
@@ -197,9 +204,12 @@ list() { [ -n "$lists" ] && [ -s "$lists/$1" ] && echo "$lists/$1"; }
 cost() { echo "$COSTS" | awk -F'|' -v s="$1" '$1 == s {print "time " $2 "; disk " $3 " (" $4 ")"}'; }
 # Seconds stage $1 should take with this run's job counts (ESTIMATES).
 stage_estimate() {
-    echo "$ESTIMATES" | awk -F'|' -v s="$1" -v j="$jobs" -v sj="$sjobs" -v cj="$cjobs" -v sd="$side" -v pj="$pjobs" '
+    echo "$ESTIMATES" | awk -F'|' -v s="$1" -v j="$jobs" -v sj="$sjobs" -v cj="$cjobs" -v sd="$side" -v pj="$pjobs" \
+        -v pc="${pcores:-0}" '
         $1 == s {
             n = $4 == "jobs" ? j : $4 == "sjobs" ? sj : $4 == "cjobs" ? cj : $4 == "side" ? sd : $4 == "pjobs" ? pj : 1
+            # jobs past the performance cores run on efficiency cores: counted at half speed
+            if (pc > 0 && n > pc) n = pc + (n - pc) / 2
             if (n < 1) n = 1
             printf "%d\n", ($3 > 0 ? $2 * $3 / n : $2); found = 1
         }
@@ -851,7 +861,7 @@ if [ "$dry" = 1 ]; then
     say "  per stage: shader store up to $jobs, corpus $cjobs, side overlays $side, pipeline prebuilds $pjobs, C++ builds $bjobs"
     say "  stage times below: measured on an M4 Pro, 24 GB, macOS 27.0.1 at 3 jobs (M = measured, I = inferred); total"
     say "  about 10-12 h and 32 GiB at 3 jobs. Compile stages scale with jobs (measured linear to 4, inferred beyond): at"
-    say "  $jobs jobs the store's 70,500 job-seconds would take $((70500 / jobs / 60)) min with ideal scaling (5 h at 3), plus"
+    say "  $jobs jobs ($pcores on performance cores, the rest at about half speed) the store's 70,500 job-seconds would take about $(fmt_dur "$(stage_estimate store-batch)") (5 h at 3), plus"
     say "  the time the governor holds jobs back while a large shader compiles"
 fi
 # The plan: the stages this run works on (selected and not done), which of them a dry pass shows will skip themselves

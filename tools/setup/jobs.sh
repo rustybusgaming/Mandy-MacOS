@@ -2,7 +2,8 @@
 # Sourced by tools/setup.sh: how many compile jobs to run, and a governor that holds setup's own memory under a budget.
 # Defines functions only.
 #
-# setup_cores            performance cores + half the efficiency cores (Apple silicon), else the online CPUs
+# setup_cores            every core (performance + efficiency on Apple silicon), else the online CPUs: the job count
+# setup_pcores           performance cores (Apple silicon), else every core: efficiency cores count half in estimates
 # setup_mem_gib          physical memory, GiB
 # setup_ram_budget_gib   the memory setup's processes may use together: SETUP_MAX_RAM_GIB (--max-ram), else a third
 #                        of physical memory, at least 4 GiB
@@ -30,12 +31,18 @@ setup_cores() {
     p=$(setup_sysctl hw.perflevel0.physicalcpu)
     e=$(setup_sysctl hw.perflevel1.physicalcpu)
     if [ -n "$p" ] && [ "$p" -gt 0 ] 2>/dev/null; then
-        echo $((p + ${e:-0} / 2))
+        echo $((p + ${e:-0}))
         return
     fi
     n=$(setup_sysctl hw.physicalcpu)
     [ -z "$n" ] && n=$(getconf _NPROCESSORS_ONLN 2>/dev/null)
     echo "${n:-2}"
+}
+
+setup_pcores() {
+    local p
+    p=$(setup_sysctl hw.perflevel0.physicalcpu)
+    if [ -n "$p" ] && [ "$p" -gt 0 ] 2>/dev/null; then echo "$p"; else setup_cores; fi
 }
 
 setup_mem_gib() {
