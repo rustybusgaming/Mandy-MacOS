@@ -48,7 +48,7 @@ stand-ins for the Mach declarations); `metal_context.cpp`'s one error there is t
   only raises a priority), but nothing waits for them.
 - **Expected (I):** the second run's 27.9 s of draw waits mostly gone; the large compute builds remain until the
   archive or a world tier holds them (each run adds what it compiled: 263 archive hits in the second run).
-- **Third run (M, same Mac, an Apple M3; the look-ahead binary, before the rect-list change):** story load at 69.6 s
+- **Third run (M, same Mac, an Apple M3; a binary with the look-ahead; whether it had the rect-list change does not show before the world):** story load at 69.6 s
   (93.7 s in the second run), 28-29 frames/s through it; pipeline waits stayed small (compute 1, draws 2, 1 ms; the
   look-ahead made 12 and queued 5 at demand). At about 150 s, still in the story load, the backend's machine guard
   ended the run: wired 7,092 MiB + compressor 8,355 MiB = 15,447 MiB over 15,360 (exit 6). The game's own compressed
