@@ -19,6 +19,8 @@
 # MacBook Air mode (on by itself on a MacBook Air; PLAY_AIR=1 / PLAY_AIR=0 forces it on / off): the Series S console
 #   profile (less game memory, lower render resolution), and a command-buffer limit scaled to the GPU's cores (an
 #   Air's GPU takes longer for the same work than the 20-core M4 Pro the 2 s limit was set on).
+# The game's own 30 s hang watchdog is kept quiet (pipelines compiling in the world stall its main loop longer than
+#   that until a world tier exists); PLAY_TITLE_WATCHDOG=on keeps it armed.
 # Every run: the Mac's thermal state (macOS's own: nominal, fair, serious, critical) every 10 s, changes in the log and,
 #   from serious on, here: a hot Mac slows itself down. The drives the game and setup's files are on must be connected.
 # Exit codes: 3 GPU error, 4 footprint cap, 5 command buffer over the limit, 137 stopped by a guard here.
@@ -34,7 +36,7 @@ while [ $# -gt 0 ]; do
         --force) force=1 ;;
         --run-dir) run_dir="$2"; shift ;;
         --import-saves) import="$2"; shift ;;
-        -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         --) shift; pass+=("$@"); break ;;
         *) pass+=("$1") ;;
     esac
@@ -150,6 +152,13 @@ setenv LEONIDA_SAVE_DIR "$run_dir/saves"
 [ -n "$HISTORY_CFG" ] && [ -f "$HISTORY_CFG" ] && [ -z "${LEONIDA_DSTORAGE_HISTORY:-}" ] && setenv LEONIDA_DSTORAGE_HISTORY "$HISTORY_CFG"
 cmd=("$bin" --exe "$exe" --package "$package" --run-dir "$run_dir" --trace=0 --hud "${GTA6RT_HUD:-min}" --memory-report 30 "${pass[@]}")
 [ ${#air_args[@]} -gt 0 ] && cmd+=("${air_args[@]}")
+# The game's own hang watchdog ends the process (a write to address 0 at exe+0x2215c35) when its main loop has not
+# ticked for 30 s. Until a world tier exists, the world's pipelines compile at their first use and hold that loop
+# longer than that: the first runs into the world ended there. So the host keeps it kicked (--title-watchdog off); the
+# guards below still end a GPU or memory failure, and Cmd+Q quits a game that really hangs.
+watchdog="${PLAY_TITLE_WATCHDOG:-off}"
+case "$watchdog" in on|off) ;; *) fail "PLAY_TITLE_WATCHDOG is on or off, not $watchdog" ;; esac
+case " ${pass[*]} " in *" --title-watchdog "*) ;; *) cmd+=(--title-watchdog "$watchdog") ;; esac
 
 scale() { echo $((ram_mib * $1 / 24576)); }
 wired_mib() { vm_stat | awk '/wired down/ {gsub(/\./,"",$4); print int($4*16384/1048576)}'; }
