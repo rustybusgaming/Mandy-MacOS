@@ -720,6 +720,7 @@ ReplayResult MetalQueue::execute_now(std::span<const CommandList* const> lists, 
         }
     } replayed;
     if (!context_.bindless_prepare()) return ReplayResult::unsupported;
+    metal_start_pipelines(lists, context_);
     std::vector<gpu::CommandList*> recorded;
     recorded.reserve(lists.size());
     std::vector<label::Write> labels;
