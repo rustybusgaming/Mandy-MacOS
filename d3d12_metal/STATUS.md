@@ -62,17 +62,20 @@ stand-ins for the Mach declarations); `metal_context.cpp`'s one error there is t
   But the session went further, and 475 first uses met about 130 new `library/lib_cs_*` compute pipelines at once:
   67 compiled cold by world+60 s, compile time 159.2 s in all, 3 running at a time, 43 still queued at the end.
   A replay wait reached 39.6 s for one pipeline (`lib_cs_00962`), and a first use 111 s from use to ready.
-- **compute-tier (setup stage, new):** a compute pipeline here is its kernel and threadgroup size only (port/metal
-  `MetalComputePipeline::build`: `computeFunction`, `maxTotalThreadsPerThreadgroup`), so it can be built without a
-  recording. `tools/setup/compute_specs.py` writes a `prepare_shaders --specs` line per `cs` entry of the
-  translator's `library/index.json` (`world<TAB>C cs=library/<name>@- th=x.y.z`). Kernels over 32 KiB of threadgroup
-  memory or 1,024 threads are left out, as the layer refuses them. Checked here: the lines are byte for byte what
-  `cache/src/codec.cpp`'s `encode` gives and decode back (codec compiled with clang 18). The stage builds them into
-  `build/pc7/arch-world`'s shards only: no `pcache-tier.txt` entry, so the game looks them up at first use and never
-  prebuilds them. It runs at the user-initiated QoS (`GTA6RT_METAL_COMPILE_QOS_BACKGROUND`, the game closed;
-  prepare_shaders waits while a gta6rt runs) with the setup's prepare jobs (8 on the Air). Estimate (I): about 2,700
-  kernels at about 6 s each cold (the world tier's 2,121 pipelines in 70 min at 3 jobs), 45 min-1.5 h, about 1 GiB of
-  shards; opening the shards adds a few seconds at start (2.5 GB took 7.7-8.9 s, round 8). Not built or run on a Mac.
+- **compute-tier (setup stage): added, then removed after one run.** It built every `cs` entry of the translator's
+  `library/index.json` (about 2,700 kernels) into `build/pc7/arch-world`'s shards (no `pcache-tier.txt` entry). Fifth
+  run (M, same Mac, after `ov-rectvs,catalog,tier` and compute-tier): the archives opened were 65 shards, 2,214 MB, in
+  56.2 s, against 34 shards, 522 MB, in 8.2 s the run before. Game state 2 came at 68.1 s (12-20 s before). malloc in
+  use at the landing prompt was 2,677 MiB against 1,186, plus 642 MiB of footprint not attributed. The footprint was
+  1.4-1.5 GB higher at every stage: 9,757 MiB at world entry against 8,324. The machine guard ended the run at the
+  first upscaled frame: wired 8,075 + compressor 7,366 MiB. In the world's first seconds the waits were small: draws 55
+  for 2.9 s, longest 260 ms, compute 4 for 1 ms. But the tier then held 1,042 recorded pipelines, so how much of that
+  was compute-tier is not known. Inferred: opening archives costs time (every shard is read and hashed first:
+  `content_line`) and memory in proportion to their size on this Mac. Round 8's "+66 MiB for 2.5 GB" was measured in
+  `prepare_shaders`, not in the game. On a 24 GB Air that is worse than the freezes it removes, so the stage, its
+  script and play.sh's reminder are gone. An arch-world built with it has to be rebuilt (move it aside, then
+  `tools/setup.sh --only tier`). Fifth run, besides: `rectvs` loaded (139 rows), so only 2 "rect wrapper impossible"
+  (passthroughs), and 32 indirect rect-list draws a frame recorded in the world: the tiled lighting runs.
 - **Lighting (the user: "the lighting in the intro is tweaking"):** that setup had no `--lists`, so 7 of the 9
   default overlays were skipped. The fourth run loaded only `mcc-x86_64` and `d3d12_metal-msl-overrides`. Among the
   missing was round 12's `build/expo-x86_64/rectvs`, so `build_rect` logged "rect wrapper impossible ... no MSL

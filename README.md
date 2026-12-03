@@ -128,12 +128,6 @@ hour; `tools/play.sh` prints it when a session recorded something new). Later se
 while they boot instead of compiling them in the world. A stage that skipped itself is not marked done, so it runs
 as soon as its inputs exist.
 
-The compute pipelines need no recording: each is one kernel and its threadgroup size. The `compute-tier` stage builds
-every kernel of the game's pipeline library ahead (about 2,700; 45 min-1.5 h estimated with 8 jobs, the game closed;
-about 1 GiB). These are the pipelines a first visit to a new area otherwise waits for, up to a minute each on a MacBook
-Air, with the world frozen meanwhile. They are looked up when first needed, never built ahead at the game's start.
-`tools/play.sh` reminds you of it until it has run: `tools/setup.sh --only compute-tier`.
-
 ## Run
 
 ```sh

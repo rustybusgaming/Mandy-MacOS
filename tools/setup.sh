@@ -33,7 +33,7 @@ D="$port/d3d12_metal/tools"
 # shellcheck source=setup/drives.sh
 . "$here/setup/drives.sh"
 
-STAGES="preflight binaries corpus bcpack store-pairs store-fit store-batch store-routes ov-mspeed ov-rectvs ov-mop ov-tmem ov-mcc ov-overrides ov-uintps ov-psni ov-csov ov-sstruct ov-a64 ov-ednk ov-edni catalog tier compute-tier rehash defaults-check config"
+STAGES="preflight binaries corpus bcpack store-pairs store-fit store-batch store-routes ov-mspeed ov-rectvs ov-mop ov-tmem ov-mcc ov-overrides ov-uintps ov-psni ov-csov ov-sstruct ov-a64 ov-ednk ov-edni catalog tier rehash defaults-check config"
 
 # stage|time measured or inferred on the M4 Pro 24 GB this was written on|disk|basis
 COSTS='preflight|under 1 s|0|M
@@ -59,7 +59,6 @@ ov-ednk|5-10 min at 2 jobs|60 MiB|M disk, I time
 ov-edni|1-3 min at 3 jobs (163 job-seconds)|50 MiB|M
 catalog|seconds|70 MiB|M
 tier|1.5-3 h cold at 3 jobs (2,121 world pipelines took 70 min)|3.1 GiB|M part, I total
-compute-tier|45 min-1.5 h at 8 jobs (every library compute kernel, about 2,700, about 6 s each cold)|about 1 GiB|I
 rehash|about 1 h 40 min at 3 jobs (libraries 49 min + pipelines 52 min, estimated from a measured sample)|3-5 GiB|M sample, I total
 defaults-check|under 1 s|0|M
 config|under 1 s|0|M'
@@ -89,7 +88,6 @@ ov-ednk|450|2|side
 ov-edni|163|1|sjobs
 catalog|10|0|-
 tier|8100|3|pjobs
-compute-tier|16000|1|pjobs
 rehash|6000|3|sjobs
 defaults-check|1|0|-
 config|1|0|-'
@@ -822,30 +820,6 @@ EOF
     run "$prep" --manifest "$m" --catalog "$port/build/pc7/catalog-setup.tsv" --archive-dir "$a" --jobs "$pjobs" --title-jobs 1
     run cp "$m" "$a/pcache-tier.txt"
     note "the catalog has every overlay of the defaults manifest, so this tier holds the pipelines its other tier lines add in a workspace"
-}
-
-# Every compute kernel of the translator's pipeline library (library/lib_cs_*), built into the world tier's folder
-# whether or not a session has used it yet: a compute pipeline is its kernel and threadgroup size only, so it needs no
-# recorded state (tools/setup/compute_specs.py). These are the pipelines the world waits for on a first visit to a new
-# area (a MacBook Air: 130 of them, up to a minute each, the world frozen for minutes). They go into archive shards
-# only, not into pcache-tier.txt, so the game looks them up when it first needs one and never builds them ahead.
-# With the game closed the compiles run at the user-initiated QoS, not the utility one background builds use while
-# the game plays; prepare_shaders waits while a gta6rt runs. Resumable: a rerun finds what is built as archive hits.
-st_compute_tier() {
-    link_out pc7
-    if [ "$sample" -gt 0 ]; then
-        skip "a sample setup does not build every library kernel"
-        return 0
-    fi
-    if [ "$dry" = 0 ] && [ ! -f "$spirv/library/index.json" ]; then
-        skip "no translated pipeline library ($spirv/library/index.json): run the corpus stage first"
-        return 0
-    fi
-    local a="$port/build/pc7/arch-world" list="$state/compute-specs.txt"
-    run mkdir -p "$a"
-    run "$py" -I "$here/setup/compute_specs.py" "$spirv" "$list"
-    run env GTA6RT_METAL_COMPILE_QOS_BACKGROUND=user_initiated "$prep" --specs "$list" \
-        --catalog "$port/build/pc7/catalog-setup.tsv" --archive-dir "$a" --jobs "$pjobs"
 }
 
 st_rehash() {

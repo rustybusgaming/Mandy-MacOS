@@ -346,11 +346,6 @@ if [ -s "$manifest" ] && { [ ! -f "$tier" ] || [ "$manifest" -nt "$tier" ]; }; t
     echo "pipelines were compiled in a session, longer for the ones a session met but did not finish:"
     echo "  tools/setup.sh --only tier$([ "$run_dir" != "$port/run/play" ] && printf ' (with PLAY_RUN_DIR=%q)' "$run_dir")"
 fi
-# The compute pipelines a new area waits for can all be built ahead (setup's compute-tier stage), once.
-if [ "$gpu" = metal ] && [ ! -f "$port/build/setup/done/compute-tier" ]; then
-    echo "once, so new areas of the world do not freeze while their compute pipelines compile (45 min-1.5 h, game closed):"
-    echo "  tools/setup.sh --only compute-tier"
-fi
 # DirectStorage reads past the end of a file (E_DSTORAGE_END_OF_FILE): that copy is shorter than the game expects, and
 # what it holds (terrain, on a MacBook Air: ttdb_terrain_4_7.ttpf) is never streamed in.
 short=$(grep -a 'ds-request.*hr=89240007' "$log" 2>/dev/null | sed -n 's/.*file=\([^ ]*\).*/\1/p' |
