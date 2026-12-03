@@ -117,8 +117,11 @@ make an ordinary folder of that name on the Mac's own disk and break every saved
 Some overlays and the pipeline cache are built from lists of shader names and pipelines recorded while the game ran
 (`--lists DIR`). Those lists come from the game and are not in this repository. Without them setup builds the base
 store and the overlays it can find by itself; the first runs are then slower and the world stays dark for a minute or
-more while its pipelines compile. After a run, `tools/setup.sh --only tier --tier-from run/play/metal-archive`
-builds the cache from what that run recorded.
+more while its pipelines compile. Every play session records the pipelines it used, and the next setup run builds
+the cache (the world tier) from that by itself: after your first session, `tools/setup.sh --only tier` (about an
+hour; `tools/play.sh` prints it when a session recorded something new). Later sessions then prebuild those pipelines
+while they boot instead of compiling them in the world. A stage that skipped itself is not marked done, so it runs
+as soon as its inputs exist.
 
 ## Run
 

@@ -515,7 +515,10 @@ names_for() {
     fi
 }
 
-skip() { note "skipped: $*"; }
+# A stage that skips itself is not marked done (the driver checks stage_skipped): it runs again once its inputs are
+# there, such as the pipelines a play session recorded (tier) or name lists given later (--lists).
+stage_skipped=0
+skip() { stage_skipped=1; note "skipped: $*"; }
 
 st_ov_mspeed() {
     local f; f="$(names_for mspeed.names ms)" || { skip "no mspeed.names in --lists"; return 0; }
@@ -753,8 +756,12 @@ st_tier() {
         [ "$dry" = 1 ] || [ -f "$src" ] || die "--tier-from: no $src"
     elif [ -n "$(list world-tier.txt)" ]; then
         src="$lists/world-tier.txt"
+    elif [ -s "${PLAY_RUN_DIR:-$port/run/play}/metal-archive/pcache-manifest.txt" ]; then
+        # The pipelines your last play session used (tools/play.sh records them there).
+        src="${PLAY_RUN_DIR:-$port/run/play}/metal-archive/pcache-manifest.txt"
+        note "the world tier from your play session's recorded pipelines: $src"
     else
-        skip "no world-tier.txt in --lists and no --tier-from: the first runs compile the world's pipelines while they play (dark world for a minute or more); afterwards: tools/setup.sh --only tier --tier-from <run dir>/metal-archive"
+        skip "no pipelines recorded yet (and no world-tier.txt in --lists or --tier-from): the first session compiles the world's pipelines while it plays (dark world for a minute or more); after it, run setup again (or tools/setup.sh --only tier) and this stage builds them from what the session recorded"
         return 0
     fi
     local a="$port/build/pc7/arch-world" m="$src"
@@ -905,9 +912,15 @@ for s in $STAGES; do
     echo "[$s] $(date '+%F %T') started" >>"$state/setup.log"
     t0=$(date +%s)
     k0=$(outputs_kib)
+    stage_skipped=0
     if ! "$fn"; then
         echo "[$s] failed; see above and $state/setup.log" >&2
         exit 1
+    fi
+    if [ "$stage_skipped" = 1 ]; then
+        say "[$s] skipped; not marked done, so it runs when its inputs are there"
+        echo "[$s] $(date '+%F %T') skipped" >>"$state/setup.log"
+        continue
     fi
     t1=$(date +%s)
     k1=$(outputs_kib)

@@ -260,6 +260,14 @@ wait $pid
 rc=$?
 kill $guard 2>/dev/null
 wait $guard 2>/dev/null
+# The pipelines this session used are recorded in the archive dir; built into the world tier (tools/setup.sh --only
+# tier), the next session prebuilds them while it boots instead of compiling them in the world.
+manifest="$GTA6RT_METAL_ARCHIVE_DIR/pcache-manifest.txt"
+tier="$source_root/build/pc7/arch-world/pcache-tier.txt"
+if [ -s "$manifest" ] && { [ ! -f "$tier" ] || [ "$manifest" -nt "$tier" ]; }; then
+    echo "next session starts faster (no dark world or stutter while pipelines compile) after this, about an hour:"
+    echo "  tools/setup.sh --only tier$([ "$run_dir" != "$port/run/play" ] && printf ' (with PLAY_RUN_DIR=%q)' "$run_dir")"
+fi
 case $rc in
     0) ;;
     3) echo "stopped: GPU error (the run ends at the first one). Log: $log" ;;
