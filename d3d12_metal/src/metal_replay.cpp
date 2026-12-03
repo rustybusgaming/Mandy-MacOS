@@ -50,6 +50,16 @@ struct Resolved {
 // submission's first use of them (reported with the pipeline waits).
 std::atomic<std::uint64_t> lookahead_made{0}, lookahead_queued{0};
 
+// GTA6RT_METAL_RECT_BASE_WAIT=1: the old waits for rect-list draws with a triangle PSO: for the PSO's own pipeline,
+// which such a draw does not use, and for the rectangle variant of an indirect draw the backend drops (cpu_rewrite).
+bool rect_base_wait() {
+    static const bool on = [] {
+        const char* v = std::getenv("GTA6RT_METAL_RECT_BASE_WAIT");
+        return v && std::strcmp(v, "1") == 0;
+    }();
+    return on;
+}
+
 class Replay {
 public:
     Replay(const CommandList& list, gpu::CommandList& out, MetalContext& context, gpu::QueueType queue,
@@ -1307,7 +1317,14 @@ private:
             return Fate::pso_refused;
         }
         gpu::Pipeline* pl = p.mesh ? static_cast<gpu::Pipeline*>(p.mesh) : static_cast<gpu::Pipeline*>(p.render);
+        // A rect-list draw with a triangle PSO draws with the rectangle variant, which bind_draw_state makes and waits
+        // for, never with this pipeline: waiting for it here only held the draw for a build it does not use (a
+        // MacBook Air's first world entry: the TiledWeathering PSOs, 0.8-1.8 s each).
+        if (rect_variant_draw(draw, p) && !rect_base_wait()) return p.render ? Fate::recorded : Fate::library_pending;
         return draw_fate(pl, p.name, why);
+    }
+    static bool rect_variant_draw(const Draw& draw, const MetalGraphicsPipeline& p) {
+        return !p.mesh && draw.topology == gpu::topology::rect_list && p.topology_type != topology_type_rect_list;
     }
     // GTA6RT_METAL_DRAW_WAIT (default on, 0: off): a draw whose pipeline is still compiling waits for it instead of
     // being skipped (as GTA6RT_METAL_COMPUTE_WAIT for compute passes).
@@ -1398,6 +1415,13 @@ private:
                 if (!pipeline) {
                     unsupported("rect-list draw whose rectangle pipeline variant is not built");
                     return Fate::library_pending;
+                }
+                // The backend draws an indirect rect list only through the vertex-stage expansion
+                // (Encoder::indirect_rect) and drops it otherwise; the mode is known when the variant is made, so such
+                // a draw is skipped here, before waiting for a build it would not use.
+                if (indirect && pipeline->rect_mode() != gpu::RectMode::vertex_expand && !rect_base_wait()) {
+                    why = "indirect rect-list draw without the vertex-stage rectangle expansion (cpu_rewrite)";
+                    return Fate::not_implemented;
                 }
                 if (const Fate f = draw_fate(pipeline, p.name, why); f != Fate::recorded) return f;
             }
@@ -2047,7 +2071,7 @@ static bool pipeline_lookahead_on() {
 void metal_start_pipelines(std::span<const CommandList* const> lists, MetalContext& context) {
     if (!pipeline_lookahead_on()) return;
     std::vector<gpu::Pipeline*> start;
-    std::unordered_set<std::uintptr_t> seen_graphics, seen_rect, seen_compute;
+    std::unordered_set<std::uintptr_t> seen_graphics, seen_rect, seen_rect_indirect, seen_compute;
     std::uint64_t made = 0;
     // Waiting for a compile thread (or made but not queued): moved to the demand queue. One already compiling is left.
     const auto not_ready = [&](gpu::Pipeline* pl) {
@@ -2055,11 +2079,14 @@ void metal_start_pipelines(std::span<const CommandList* const> lists, MetalConte
         const gpu::PipelineState s = pl->state();
         if (s == gpu::PipelineState::queued || s == gpu::PipelineState::deferred) start.push_back(pl);
     };
-    // As Replay::graphics and bind_draw_state: the PSO's Metal pipeline (made by ensure when it has none), and for a
-    // rect-list draw with a triangle PSO its rectangle variant as well; both are waited for there.
-    const auto graphics = [&](const Draw& draw) {
+    // As Replay::graphics and bind_draw_state: the pipeline a use waits for. That is the PSO's Metal pipeline (made by
+    // ensure when it has none), except for a rect-list draw with a triangle PSO, which waits for the rectangle variant
+    // instead (made by ensure_rect), and not even for that when it is indirect and the variant cannot expand on the
+    // vertex stage (the backend drops it).
+    const auto graphics = [&](const Draw& draw, bool indirect) {
         const bool rect = draw.topology == gpu::topology::rect_list;
-        if (!draw.pipeline || !(rect ? seen_rect : seen_graphics).insert(draw.pipeline).second) return;
+        auto& seen = !rect ? seen_graphics : indirect ? seen_rect_indirect : seen_rect;
+        if (!draw.pipeline || !seen.insert(draw.pipeline).second) return;
         MetalGraphicsPipeline p;
         if (!context.graphics_pipeline(draw.pipeline, p) || p.refused) return;
         if (!p.render && !p.mesh) {
@@ -2068,13 +2095,15 @@ void metal_start_pipelines(std::span<const CommandList* const> lists, MetalConte
             if (!context.graphics_pipeline(draw.pipeline, p) || p.refused) return;
         }
         if (p.mesh) return not_ready(p.mesh);
-        not_ready(p.render);
-        if (rect && p.topology_type != topology_type_rect_list) {
+        const bool variant = rect && p.topology_type != topology_type_rect_list;
+        if (!variant || rect_base_wait()) not_ready(p.render);
+        if (variant) {
             if (!p.rect && p.ensure_rect && p.ensure_rect(p.owner)) {
                 ++made;
                 if (!context.graphics_pipeline(draw.pipeline, p)) return;
             }
-            not_ready(p.rect);
+            if (p.rect && (!indirect || p.rect->rect_mode() == gpu::RectMode::vertex_expand || rect_base_wait()))
+                not_ready(p.rect);
         }
     };
     // As Replay::compute.
@@ -2093,9 +2122,9 @@ void metal_start_pipelines(std::span<const CommandList* const> lists, MetalConte
         if (!list) continue;
         for (const Command& command : list->commands()) {
             if (const auto* d = std::get_if<Draw>(&command)) {
-                graphics(*d);
+                graphics(*d, false);
             } else if (const auto* i = std::get_if<IndirectRasterDraw>(&command)) {
-                if (*i) graphics((*i)->state);
+                if (*i) graphics((*i)->state, true);
             } else if (const auto* c = std::get_if<Dispatch>(&command)) {
                 compute(c->pipeline);
             } else if (const auto* e = std::get_if<ExecuteIndirect>(&command)) {

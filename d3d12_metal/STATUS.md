@@ -31,6 +31,23 @@ stand-ins for the Mach declarations); `metal_context.cpp`'s one error there is t
 - **Launcher (tools/play.sh):** passes the translated shaders' folder as `LEONIDA_SHADERS` (the run above was the first
   with them: before, every pipeline was refused and nothing was drawn) and `--title-watchdog off` by default
   (`PLAY_TITLE_WATCHDOG=on` arms it), so a stall while pipelines compile no longer ends the run.
+- **Second run (M, same Mac, the binary before the look-ahead, watchdog off):** the manifest held 230 pipelines, the
+  archive answered 263 and missed 60; world entry at 169.2 s (62 s sooner), then 0 frames/s from world+13 s to the
+  end of the log at world+108 s (no crash; the log stops). One submission's replay took 31.9 s. Waits: draws 151 for
+  27.9 s, 0.8-1.8 s each, nearly all `*TiledWeathering*` PSOs drawn as indirect rect lists; then compute 114 for 61.2 s,
+  single `library/lib_cs_*` builds of 2.8, 5.3, 13.4 and 21.5 s (large libraries compiled cold on the Air).
+- **Rect-list waits (default, `GTA6RT_METAL_RECT_BASE_WAIT=1` the old waits):** a rect-list draw with a triangle PSO
+  draws with the rectangle variant (`bind_draw_state`), but `Replay::graphics` first waited for the PSO's own
+  pipeline, which that draw never uses; now it does not. And the backend draws an indirect rect list only through the
+  vertex-stage expansion (`Encoder::indirect_rect` drops it in `cpu_rewrite` mode, which `build_rect` picks when the
+  vertex library has no MSL source, as every library `create_library_metallib` makes from the store); the mode is known
+  when the variant is made, so
+  such a draw is now skipped in replay (`not_implemented`, named in the work report) before its wait. Nothing that
+  was drawn before is skipped: those draws were dropped by the backend. The look-ahead follows the same rules. The
+  TiledWeathering PSOs' base and variant pipelines are still made and compiled (at demand: `CompileQueue::enqueue`
+  only raises a priority), but nothing waits for them.
+- **Expected (I):** the second run's 27.9 s of draw waits mostly gone; the large compute builds remain until the
+  archive or a world tier holds them (each run adds what it compiled: 263 archive hits in the second run).
 
 ## 2026-12-02, off-Mac session (2): pipeline-state views ~1.2 KiB smaller each (~100 MiB of the footprint); shader libraries dropped while unused
 
