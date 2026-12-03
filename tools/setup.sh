@@ -402,7 +402,17 @@ st_bcpack() {
     run mkdir -p "$tree/runtime/src" "$data/bcpack"
     run cp -R "$T" "$tree/tools"
     run cp "$port/portable/src/bcpack.h" "$port/portable/src/bcpack_stream.h" "$tree/runtime/src/"
-    run "$py" -I -B "$tree/tools/build_dstorage_history.py" "$package" --out "$data/bcpack/history.bcph" --if-needed
+    # The game runs without this profile (a few BCPack-compressed textures then fail to load), so a failure here is a
+    # warning: the stage is not marked done and runs again next time.
+    if [ "$dry" = 1 ]; then
+        run "$py" -I -B "$tree/tools/build_dstorage_history.py" "$package" --out "$data/bcpack/history.bcph" --if-needed
+        return 0
+    fi
+    echo "  + $(q "$py" -I -B "$tree/tools/build_dstorage_history.py" "$package" --out "$data/bcpack/history.bcph" --if-needed)" >>"$state/setup.log"
+    if ! nice -n "$nicelvl" "$py" -I -B "$tree/tools/build_dstorage_history.py" "$package" --out "$data/bcpack/history.bcph" \
+            --if-needed; then
+        skip "the DirectStorage texture profile could not be built (above); the game runs without it, with a few BCPack textures missing. Setup tries again next time"
+    fi
 }
 
 st_store_pairs() {

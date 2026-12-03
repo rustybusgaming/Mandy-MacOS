@@ -194,8 +194,27 @@ def fingerprint(pools, base_history):
     return digest.hexdigest()
 
 
+def readable_pools(pools):
+    """The pools ttpf_mips opens. One it refuses (a copy whose length differs from what its index records, a layout it
+    does not know) is left out with a warning naming it, instead of stopping the whole profile: the profile is fitted
+    from the others."""
+    good = []
+    for path in pools:
+        try:
+            ttpf.Pool(path).close()
+        except (OSError, ValueError) as e:
+            size = os.path.getsize(path) if os.path.exists(path) else -1
+            print(f"warning: texture pool left out of the profile: {path} ({size} bytes): {e}", file=sys.stderr,
+                  flush=True)
+            continue
+        good.append(path)
+    if not good:
+        raise ValueError("no texture pool in the package could be read")
+    return good
+
+
 def build(game, output, trainer, base_history=None, json_out=None, if_needed=False):
-    pools = calib._resolve_pools([str(game)])
+    pools = readable_pools(calib._resolve_pools([str(game)]))
     if any(output.resolve() == Path(p).resolve() for p in pools):
         raise ValueError("sidecar must be separate from its inputs")
     stamp = output.with_suffix(".bcph.stamp")
