@@ -164,10 +164,10 @@ LINKED="shaderc_msl $OVERLAYS wired2-x86_64 sstruct-x86_64 speckle-x86_64 stenci
 defaults="$port/d3d12_metal/tools/default_overlays.txt"
 
 find_py() {
-    for c in python3.14 python3.13 python3.12 python3.11 python3.10 python3; do
+    for c in python3.14 python3.13 python3.12 python3; do
         for d in /opt/homebrew/bin /usr/local/bin ""; do
             p="$d/$c"; [ -z "$d" ] && p="$(command -v "$c" 2>/dev/null)"
-            [ -n "$p" ] && [ -x "$p" ] && "$p" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null && { echo "$p"; return; }
+            [ -n "$p" ] && [ -x "$p" ] && "$p" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null && { echo "$p"; return; }
         done
     done
 }
@@ -269,7 +269,7 @@ st_preflight() {
     chk "Xcode with the Metal toolchain (xcrun metal, metallib)" 'xcrun -f metal && xcrun -f metallib' "install Xcode, then: xcodebuild -downloadComponent MetalToolchain"
     chk "cmake 3.24+ and ninja" 'command -v cmake && command -v ninja' "brew install cmake ninja"
     chk "Rust with the x86_64-apple-darwin target" '{ command -v cargo || [ -x "$HOME/.cargo/bin/cargo" ]; } && { rustup target list --installed 2>/dev/null || "$HOME/.cargo/bin/rustup" target list --installed; } | grep -q x86_64-apple-darwin' "rustup target add x86_64-apple-darwin"
-    chk "Python 3.10+ ($py)" '[ -n "$py" ]' "brew install python"
+    chk "Python 3.12+ ($py; the shader translator needs 3.12)" '[ -n "$py" ]' "brew install python"
     chk "llvm-mc ($llvm_mc)" '[ -x "$llvm_mc" ]' "brew install llvm"
     chk "spirv-cross ($spirv_cross)" '[ -x "$spirv_cross" ]' "brew install spirv-cross"
     chk "spirv-as, spirv-dis, spirv-val" '[ -x "$SHADERC_SPIRV_AS" ] && [ -x "$SHADERC_SPIRV_DIS" ] && [ -x "$SHADERC_SPIRV_VAL" ]' "brew install spirv-tools"
@@ -602,7 +602,7 @@ st_ov_uintps() {
     local u="$port/build/uintps-x86_64" tierlist=()
     run mkdir -p "$u"
     [ -n "$(list world-tier.txt)" ] && tierlist=(--lists "$lists/world-tier.txt")
-    run "$py" -I "$S/output_variants.py" scan --spirv-dir "$spirv" --base "$store/runs/main/manifest.tsv" --out "$u" "${tierlist[@]}"
+    run "$py" -I "$S/output_variants.py" scan --spirv-dir "$spirv" --base "$store/runs/main/manifest.tsv" --out "$u" ${tierlist[@]+"${tierlist[@]}"}
     if [ -n "$a" ]; then
         run "$py" -I "$S/output_variants.py" build --spirv-dir "$spirv" --base "$store/runs/main/manifest.tsv" --out "$u" \
             --names "$f" --also "$a" --jobs "$side"
@@ -690,6 +690,7 @@ st_ov_sstruct() {
         run env GTA6RT_METAL_DEFAULTS="$(base_defaults)" "$py" -I "$S/sstruct.py" overlay "$w/ms-fold" --names-file "$a" --flags=--fold-waterfalls
         parts+=("$w/ms-fold/overlay.tsv")
     fi
+    [ "${#parts[@]}" -gt 0 ] || { skip "no sstruct name lists"; return 0; }
     run "$py" -I "$S/overlay_names.py" merge "$w/mesh/overlay.tsv" "${parts[@]}"
 }
 
@@ -730,7 +731,7 @@ st_catalog() {
     local args=() o
     while read -r o; do [ -n "$o" ] && args+=(--overlay "$o"); done < <(overlay_files)
     run mkdir -p "$port/build/pc7"
-    run "$py" -I "$port/d3d12_metal/cache/tools/catalog_merge.py" --base "$store/runs/main/manifest.tsv" "${args[@]}" \
+    run "$py" -I "$port/d3d12_metal/cache/tools/catalog_merge.py" --base "$store/runs/main/manifest.tsv" ${args[@]+"${args[@]}"} \
         --out "$port/build/pc7/catalog-setup.tsv"
 }
 
@@ -775,8 +776,27 @@ st_rehash() {
     run env REHASH_JOBS="$sjobs" REHASH_PREPARE_JOBS="$pjobs" REHASH_PREPARE="$prep" "$D/rehash_world.sh" "$(dirname "$o")"
 }
 
+# Every overlay of the defaults manifest and its first tier, checked. Those built from --lists (most overlays) or from
+# a world tier list / --tier-from (the tier) are expected to be missing when setup did not get them: the game skips a
+# path that does not exist, so that is a note, not a failure. A missing one setup should have built fails the stage.
 st_defaults_check() {
-    run "$py" -I "$S/overlay_names.py" check "$defaults"
+    if [ "$dry" = 1 ]; then run "$py" -I "$S/overlay_names.py" check "$defaults"; return 0; fi
+    local out rc=0 missing_overlay missing_tier
+    out="$("$py" -I "$S/overlay_names.py" check "$defaults")" || rc=$?
+    echo "$out"
+    [ "$rc" = 0 ] && return 0
+    missing_overlay=$(echo "$out" | grep -c "MISSING  overlay")
+    missing_tier=$(echo "$out" | grep -c "MISSING  tier")
+    if [ "$missing_overlay" -gt 0 ] && [ -n "$lists" ]; then
+        die "overlays built from --lists are missing (above); run the ov-* stages again: tools/setup.sh --from ov-mspeed"
+    fi
+    if [ "$missing_tier" -gt 0 ] && { [ -n "$tier_from" ] || [ -n "$(list world-tier.txt)" ]; }; then
+        die "the pipeline tier is missing (above); run its stage again: tools/setup.sh --only tier"
+    fi
+    note "the overlays and tier marked MISSING are built from --lists / a world tier list, which this setup did not get;"
+    note "the game runs without them (it skips a path that does not exist): slower first runs, the world dark for a"
+    note "minute or more while its pipelines compile. After a run: tools/setup.sh --only tier --tier-from run/play/metal-archive"
+    return 0
 }
 
 st_config() {

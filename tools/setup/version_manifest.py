@@ -97,7 +97,7 @@ def main(argv):
               "(its code addresses and console calls were measured on that build), so the game would not run. Use a "
               f"{SUPPORTED} package, or SETUP_ANY_VERSION=1 to go on anyway.", file=sys.stderr)
         return 3
-    exe_name = os.path.basename(exe) if exe else "game_scarlett_master.exe"
+    exe_name = "game_scarlett_master.exe"  # setup links the executable into its game folder under this name
     manifest = {
         "title": "the game (manifest written from your package by tools/setup/version_manifest.py)",
         "version": version,
