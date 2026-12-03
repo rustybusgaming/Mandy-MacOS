@@ -23,7 +23,8 @@
 #   that until a world tier exists); PLAY_TITLE_WATCHDOG=on keeps it armed.
 # Every run: the Mac's thermal state (macOS's own: nominal, fair, serious, critical) every 10 s, changes in the log and,
 #   from serious on, here: a hot Mac slows itself down. The drives the game and setup's files are on must be connected.
-# Exit codes: 3 GPU error, 4 footprint cap, 5 command buffer over the limit, 137 stopped by a guard here.
+# Exit codes: 3 GPU error, 4 footprint cap, 5 command buffer over the limit, 6 the Mac's wired + compressed memory over
+#   the limit (other apps' memory counts: the launcher names the largest), 137 stopped by a guard here.
 here="$(cd "$(dirname "$0")" && pwd)"
 port="$(cd "$here/.." && pwd)"
 
@@ -36,7 +37,7 @@ while [ $# -gt 0 ]; do
         --force) force=1 ;;
         --run-dir) run_dir="$2"; shift ;;
         --import-saves) import="$2"; shift ;;
-        -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         --) shift; pass+=("$@"); break ;;
         *) pass+=("$1") ;;
     esac
@@ -164,6 +165,32 @@ scale() { echo $((ram_mib * $1 / 24576)); }
 wired_mib() { vm_stat | awk '/wired down/ {gsub(/\./,"",$4); print int($4*16384/1048576)}'; }
 machine_mib() { vm_stat | awk '/wired down/ {gsub(/\./,"",$4); w=$4} /occupied by compressor/ {gsub(/\./,"",$5); c=$5} END {print int((w+c)*16384/1048576)}'; }
 wired_stop=$(scale 9728); wired_start=$(scale 8192); machine_stop=$(scale 15360)
+compressed_mib() { echo $(( $(machine_mib) - $(wired_mib) )); }
+# The apps holding the most memory by macOS's own count (compressed pages included), "MiB<TAB>name" per line, largest
+# first; the helper processes of one app (a browser's) are summed under the name top shows for them.
+top_apps() {
+    top -l 1 -o mem -n 40 -stats mem,command 2>/dev/null | awk '
+        f && NF >= 2 {
+            v = $1; sub(/[+-]$/, "", v); u = substr(v, length(v)); n = substr(v, 1, length(v) - 1) + 0
+            mib = u == "G" ? n * 1024 : u == "M" ? n : u == "K" ? n / 1024 : u == "B" ? 0 : n / 1048576
+            $1 = ""; name = substr($0, 2)
+            if (name ~ /^(kernel_task|WindowServer|gta6rt|top)$/) next
+            sum[name] += mib
+        }
+        $1 == "MEM" && $2 == "COMMAND" {f = 1}
+        END {for (k in sum) if (sum[k] >= 300) printf "%d\t%s\n", sum[k], k}' | sort -rn | head -6
+}
+list_apps() { top_apps | while IFS=$'\t' read -r mib name; do printf '    %s: %s GB\n' "$name" "$(awk -v m="$mib" 'BEGIN {printf "%.1f", m / 1024}')"; done; }
+# The machine guard (wired + compressed, here and the backend's GTA6RT_METAL_MACHINE_GUARD_MB) counts the whole Mac,
+# and as the game loads macOS squeezes other apps' memory into the compressor: on a MacBook Air with 2.0-3.9 GB
+# compressed before the start, wired + compressed reached 15 GB in the story load or the world's first minutes.
+memory_note() {
+    local c
+    c=$(compressed_mib)
+    [ "$c" -ge "$(scale 1536)" ] || return 0
+    warn "other apps' memory: $c MiB is compressed before the game starts. The run is ended when wired + compressed memory passes $machine_stop MiB (it protects the Mac from a hang), and as the game loads macOS compresses more of the other apps' memory. Quit the largest first for a longer run:"
+    list_apps >&2
+}
 heavy=$(ps -axo comm= | grep -E "prepare_shaders|ninja|clang|swift-frontend|metal-objdump|cc1plus|metal$" | grep -v grep | head -1)
 cap=$(scale 14848); [ -n "$heavy" ] && cap=$(scale 13312)
 if [ "$gpu" = metal ]; then
@@ -185,6 +212,7 @@ if [ "$dry" = 1 ]; then
         echo "guards: footprint cap $GTA6RT_METAL_FOOTPRINT_CAP_MB MiB (heavy job now: ${heavy:-none}); command buffer > $GTA6RT_METAL_CB_ABORT_MS ms ends the run;"
         echo "        first GPU error ends the run; wired now $(wired_mib) MiB: start refused at $wired_start, run ended at $wired_stop (4 Hz),"
         echo "        or at wired + compressed $machine_stop MiB (now $(machine_mib))"
+        memory_note
     fi
     echo "environment set:"
     for v in "${set_env[@]}"; do printf '  %s=%q\n' "$v" "${!v}"; done
@@ -213,6 +241,7 @@ fi
 
 w=$(wired_mib)
 [ "$w" -ge "$wired_start" ] && fail "the machine already has $w MiB of wired memory (the run is ended at $wired_stop MiB); close other heavy apps first"
+memory_note
 mkdir -p "$GTA6RT_METAL_ARCHIVE_DIR"
 echo "starting on Metal (footprint cap $GTA6RT_METAL_FOOTPRINT_CAP_MB MiB, wired stop $wired_stop MiB). Log: $log"
 echo "  The window stays black for 15-40 s while it boots, then the menus."
@@ -256,6 +285,8 @@ trap 'kill -9 $pid 2>/dev/null' INT TERM HUP
             echo "[play] machine wired $w MiB (stop $wired_stop), wired + compressed $m MiB (stop $machine_stop) at $(date +%T): run ended" >>"$log"
             echo "stopped: the machine's wired memory reached $w MiB (wired + compressed $m MiB); this protects the Mac from a hang"
             kill -9 $pid 2>/dev/null
+            echo "  Other apps' memory counts in that; the largest now (quit them for a longer run):"
+            list_apps
             break
         fi
         size=$(stat -f %z "$log" 2>/dev/null || echo 0)
@@ -290,6 +321,12 @@ case $rc in
     3) echo "stopped: GPU error (the run ends at the first one). Log: $log" ;;
     4) echo "stopped: the game's memory footprint passed $GTA6RT_METAL_FOOTPRINT_CAP_MB MiB. Log: $log" ;;
     5) echo "stopped: a GPU command buffer ran over $GTA6RT_METAL_CB_ABORT_MS ms. Log: $log" ;;
+    6)
+        echo "stopped: the Mac's wired + compressed memory passed ${GTA6RT_METAL_MACHINE_GUARD_MB:-15360} MiB, the limit that protects it from a hang. Log: $log"
+        echo "  Other apps' memory counts in that, and the game makes macOS compress it as it loads. The largest now"
+        echo "  (quit them and start again for a longer run):"
+        list_apps
+        ;;
     137) ;;
     *) echo "the game ended with code $rc. Log: $log" ;;
 esac

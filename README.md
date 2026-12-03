@@ -146,7 +146,9 @@ The launcher refuses to start on a Mac without Apple silicon, without Rosetta, o
 or with less than 24 GB (`--force` starts anyway, untested). It runs the game with the guards every test run here
 uses: a memory footprint cap of 60% of the machine's memory, the end of the run at the first GPU error or a GPU
 command buffer over 2 s, and a check of the machine's wired memory 4 times a second that ends the run before the Mac
-can stall. These guards are what end runs today. The game's own hang watchdog, which ends the game when its main loop
+can stall. These guards are what end runs today. The wired + compressed check counts the whole Mac, and as the game
+loads macOS compresses other apps' memory into it: the launcher names the apps holding the most before it starts, and
+when the run ends there. Quitting them (a browser above all) gives a longer run. The game's own hang watchdog, which ends the game when its main loop
 stalls for 30 s, is kept quiet (`PLAY_TITLE_WATCHDOG=on` arms it): until the world tier is built, the world's
 pipelines compile as they are first used, which stalls that loop for longer, and the first runs into the world ended
 there.

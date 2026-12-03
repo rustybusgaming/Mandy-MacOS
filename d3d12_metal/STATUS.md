@@ -48,6 +48,17 @@ stand-ins for the Mach declarations); `metal_context.cpp`'s one error there is t
   only raises a priority), but nothing waits for them.
 - **Expected (I):** the second run's 27.9 s of draw waits mostly gone; the large compute builds remain until the
   archive or a world tier holds them (each run adds what it compiled: 263 archive hits in the second run).
+- **Third run (M, same Mac, an Apple M3; the look-ahead binary, before the rect-list change):** story load at 69.6 s
+  (93.7 s in the second run), 28-29 frames/s through it; pipeline waits stayed small (compute 1, draws 2, 1 ms; the
+  look-ahead made 12 and queued 5 at demand). At about 150 s, still in the story load, the backend's machine guard
+  ended the run: wired 7,092 MiB + compressor 8,355 MiB = 15,447 MiB over 15,360 (exit 6). The game's own compressed
+  pages were about 1.4 GiB of that (footprint 6,569 MiB at 124 s). The rest was other apps: before the game started
+  the compressor already held 8,199 MiB in 3,918 MiB, and as the game grew (free memory 74-177 MiB from the landing
+  prompt on) macOS compressed more of them. The three runs began with 2,024, 3,638 and 3,918 MiB compressed and
+  ended at 6,818, 7,990 and 8,355. The guard value is the kernel panic's evidence (mtl_memory.mm) and is unchanged.
+- **Launcher (tools/play.sh):** with 1.5 GiB (scaled) or more compressed before the start, it warns and names the
+  apps holding the most memory by `top`'s count (compressed pages included; a browser's helpers summed; kernel_task
+  and WindowServer left out); exit 6 now gets its own message with the same list.
 
 ## 2026-12-02, off-Mac session (2): pipeline-state views ~1.2 KiB smaller each (~100 MiB of the footprint); shader libraries dropped while unused
 
