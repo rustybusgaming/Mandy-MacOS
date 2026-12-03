@@ -281,12 +281,37 @@ int main(int argc, char** argv) {
             return nullptr;
         }
         Lib lib;
-        lib.library = device->create_library_metallib(bytes, &why);
+        // As the game (src/metal_shaders.cpp): a metallib with a sibling .msl (the rect-list vertex shaders of the
+        // rectvs overlay) is built from that text, so port/metal can wrap its vertex function for rect lists. Built
+        // from the metallib instead, the rect pipelines here fell back to cpu_rewrite and never matched the game's.
+        const std::string lib_path = catalog.library_path(*e);
+        const std::string msl_path =
+            lib_path.size() > 9 && lib_path.compare(lib_path.size() - 9, 9, ".metallib") == 0
+                ? lib_path.substr(0, lib_path.size() - 9) + ".msl"
+                : "";
+        if (!msl_path.empty()) {
+            std::ifstream msl_in(msl_path, std::ios::binary);
+            if (msl_in) {
+                const std::string source((std::istreambuf_iterator<char>(msl_in)), std::istreambuf_iterator<char>());
+                gpu::MslOptions o;
+                o.language_major = 3;
+                o.language_minor = 1;
+                o.fast_math = true;
+                o.label = "store row with MSL source";
+                o.deferred = true;
+                lib.library = device->create_library_msl(source, o, &why);
+            }
+        }
+        if (!lib.library) lib.library = device->create_library_metallib(bytes, &why);
         if (!lib.library) return nullptr;
-        const auto names = lib.library->function_names();
-        lib.entry = names.empty() ? "main0" : names.front();
-        for (const auto& n : names)
-            if (n == "main0") lib.entry = n;
+        if (!lib.library->source().empty()) {
+            lib.entry = "main0";
+        } else {
+            const auto names = lib.library->function_names();
+            lib.entry = names.empty() ? "main0" : names.front();
+            for (const auto& n : names)
+                if (n == "main0") lib.entry = n;
+        }
         lib_seconds += now_s() - t0;
         return &(libs[e->key] = std::move(lib));
     };
