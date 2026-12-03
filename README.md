@@ -142,7 +142,9 @@ Backspace = B, Escape = pause, arrows = D-pad; a controller works too; `GTA6RT_M
 shows frame time and memory (F1 cycles it, F2 hides it). F3 switches the upscaler while the game runs: MetalFX
 temporal (the default), MetalFX spatial (no ghosting in motion), bilinear (a plain stretch, the least GPU time); the
 window's title shows the one in use. `--upscaler temporal|spatial|bilinear|fsr4` picks it at start (fsr4 is the
-game's own, and F3 does nothing under it). On a MacBook the F keys need Fn. Ray tracing is off on the Metal path:
+game's own, and F3 does nothing under it). On a MacBook the F keys need Fn. `--game-mode` runs the game from a copy of
+its binary inside `run/play/VIa.app`, marked as a game, so macOS gives it Game Mode once its window is full screen
+(Fn+F11): first claim on the CPU and GPU, fewer background tasks. Not run on a Mac yet. Ray tracing is off on the Metal path:
 the layer reports none to the game.
 
 The game paces itself at 30 frames a second. `--fps 60` paces it at 60 instead, and `--fps unlocked` takes the cap

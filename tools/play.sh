@@ -28,6 +28,10 @@
 # --compile-threads N (or PLAY_COMPILE_THREADS; 1..8): pipelines compiled at once while the game plays (default 3,
 #   GTA6RT_METAL_COMPILE_THREADS). More finishes a new area's compute pipelines sooner while the world waits for
 #   them, but each compile in flight is a Metal compiler process with its own memory. Not measured.
+# --game-mode (or PLAY_GAME_MODE=1): the game runs from a copy of the binary inside run/play/VIa.app, whose
+#   Info.plist marks it a game (LSApplicationCategoryType games, GCSupportsGameMode), so macOS gives it Game Mode
+#   when its window is full screen (Fn+F11 or Ctrl+Cmd+F): the game gets the CPU and GPU first, and background tasks
+#   and Bluetooth latency are cut. The copy is refreshed when the binary is rebuilt. Metal path only.
 # --run-dir DIR: writable state (saves, settings, pipeline archive, logs); default run/play in this checkout.
 # --import-saves DIR: import a save set first (host/tools/s3_import_saves.py) into the run dir.
 # --force: start on a Mac with less than 24 GB of memory (untested; likely to end on the guards).
@@ -44,7 +48,7 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 port="$(cd "$here/.." && pwd)"
 
-gpu=metal; dry=0; force=0; run_dir="${PLAY_RUN_DIR:-}"; import=""; pass=(); upscaler="${PLAY_UPSCALER:-}"; fps="${PLAY_FPS:-}"; pop_in="${PLAY_POP_IN:-0}"; compile_threads="${PLAY_COMPILE_THREADS:-}"
+gpu=metal; dry=0; force=0; run_dir="${PLAY_RUN_DIR:-}"; import=""; pass=(); upscaler="${PLAY_UPSCALER:-}"; fps="${PLAY_FPS:-}"; pop_in="${PLAY_POP_IN:-0}"; compile_threads="${PLAY_COMPILE_THREADS:-}"; game_mode="${PLAY_GAME_MODE:-0}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --vulkan) gpu=vulkan ;;
@@ -57,7 +61,8 @@ while [ $# -gt 0 ]; do
         --fps) fps="$2"; shift ;;
         --pop-in) pop_in=1 ;;
         --compile-threads) compile_threads="$2"; shift ;;
-        -h|--help) sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --game-mode) game_mode=1 ;;
+        -h|--help) sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         --) shift; pass+=("$@"); break ;;
         *) pass+=("$1") ;;
     esac
@@ -178,6 +183,42 @@ esac
 [ -n "$SPIRV_CFG" ] && [ -z "${GTA6RT_METAL_SPIRV:-}" ] && setenv GTA6RT_METAL_SPIRV "$SPIRV_CFG"
 [ "$gpu" = metal ] && [ -z "${LEONIDA_SHADERS:-}" ] && setenv LEONIDA_SHADERS "$shaders"
 [ -n "$HISTORY_CFG" ] && [ -f "$HISTORY_CFG" ] && [ -z "${LEONIDA_DSTORAGE_HISTORY:-}" ] && setenv LEONIDA_DSTORAGE_HISTORY "$HISTORY_CFG"
+# Game Mode: macOS gives it to the frontmost full-screen app its Info.plist marks a game. A program started from an
+# app bundle's Contents/MacOS is that app, so the binary runs from a copy inside one (the copy keeps the Metal path's
+# behaviour: the binary looks beside itself only for the Vulkan driver guard).
+if [ "$game_mode" = 1 ] && [ "$gpu" = metal ]; then
+    app="$run_dir/VIa.app"
+    app_bin="$app/Contents/MacOS/VIa"
+    if [ "$dry" = 1 ]; then
+        echo "game mode: runs a copy of $bin as $app_bin (games category; Game Mode in full screen: Fn+F11)"
+    else
+        mkdir -p "$app/Contents/MacOS" || fail "cannot create $app"
+        if [ ! -x "$app_bin" ] || ! cmp -s "$bin" "$app_bin"; then
+            cp -f "$bin" "$app_bin.tmp" && chmod 755 "$app_bin.tmp" && mv -f "$app_bin.tmp" "$app_bin" ||
+                fail "cannot copy the binary into $app"
+        fi
+        cat >"$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>VIa</string>
+  <key>CFBundleDisplayName</key><string>VIa</string>
+  <key>CFBundleIdentifier</key><string>org.via.play</string>
+  <key>CFBundleExecutable</key><string>VIa</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.action-games</string>
+  <key>GCSupportsGameMode</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+        bin="$app_bin"
+    fi
+fi
 cmd=("$bin" --exe "$exe" --package "$package" --run-dir "$run_dir" --trace=0 --hud "${GTA6RT_HUD:-min}" --memory-report 30 "${pass[@]}")
 [ ${#air_args[@]} -gt 0 ] && cmd+=("${air_args[@]}")
 # The game's own hang watchdog ends the process (a write to address 0 at exe+0x2215c35) when its main loop has not
@@ -264,7 +305,7 @@ if [ "$dry" = 1 ]; then
 fi
 
 waited=0
-while ps -axo comm= | grep -q gta6rt; do
+while ps -axo comm= | grep -qE 'gta6rt|/VIa\.app/Contents/MacOS/VIa$'; do
     [ "$waited" = 0 ] && echo "another copy of the game is running; waiting for it to finish..."
     waited=1
     sleep 3
