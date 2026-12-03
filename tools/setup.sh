@@ -287,6 +287,19 @@ st_preflight() {
     chk "the game package ($package)" '[ -n "$package" ] && [ -f "$package/shaders.rpf" ]'
     chk "the game executable ($exe)" '[ -n "$exe" ] && [ -f "$exe" ]'
     chk "shaderc_msl/tools/soft_f64.metal (needed by the store build; gitignored in older checkouts)" '[ -f "$S/soft_f64.metal" ]'
+    # A copy cut short (a drive unplugged or a copy stopped midway): .ttpf pools whose length differs from their own
+    # chunk table. Not fatal: setup goes on (bcpack skips such a pool), but the game cannot stream what they hold.
+    if [ -n "$package" ] && [ -d "$package" ] && [ -n "$py" ]; then
+        local cg line
+        if cg=$("$py" -I "$here/check_game_files.py" "$package" 2>&1); then
+            say "  ok    the game's .ttpf pools are whole"
+        else
+            say "  WARNING game files cut short; copy them again from the original (tools/check_game_files.py):"
+            while IFS= read -r line; do
+                case "$line" in "  "*) say "      ${line#  }" ;; esac
+            done <<<"$cg"
+        fi
+    fi
     local fg; fg=$(free_gib "$data")
     say "  free on $(df -k "$(existing_dir "$data")" | awk 'NR == 2 {print $NF}'): ${fg:-?} GiB (setup writes about 32 GiB; keep some free besides)"
     [ "${fg:-0}" -lt 40 ] && { say "  MISSING disk: under 40 GiB free"; bad=1; }

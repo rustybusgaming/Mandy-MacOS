@@ -114,6 +114,11 @@ The game and setup's outputs can live on an external drive (APFS for `--data`). 
 drive is connected before they start and say so when it is not; with the drive unplugged, writing to its path would
 make an ordinary folder of that name on the Mac's own disk and break every saved path.
 
+A copy that stopped midway (a drive unplugged while the game was copied to it) leaves files shorter than the game
+expects; what they hold never loads. `tools/check_game_files.py` checks every `.ttpf` pool against the length its own
+table records, and with `--against OTHER_COPY` compares every file's size with another copy. Setup runs the first check
+before it starts, and the launcher names any file the game read past the end of.
+
 Some overlays and the pipeline cache are built from lists of shader names and pipelines recorded while the game ran
 (`--lists DIR`). Those lists come from the game and are not in this repository. Without them setup builds the base
 store and the overlays it can find by itself; the first runs are then slower and the world stays dark for a minute or

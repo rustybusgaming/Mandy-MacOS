@@ -316,6 +316,15 @@ if [ -s "$manifest" ] && { [ ! -f "$tier" ] || [ "$manifest" -nt "$tier" ]; }; t
     echo "next session starts faster (no dark world or stutter while pipelines compile) after this, about an hour:"
     echo "  tools/setup.sh --only tier$([ "$run_dir" != "$port/run/play" ] && printf ' (with PLAY_RUN_DIR=%q)' "$run_dir")"
 fi
+# DirectStorage reads past the end of a file (E_DSTORAGE_END_OF_FILE): that copy is shorter than the game expects, and
+# what it holds (terrain, on a MacBook Air: ttdb_terrain_4_7.ttpf) is never streamed in.
+short=$(grep -a 'ds-request.*hr=89240007' "$log" 2>/dev/null | sed -n 's/.*file=\([^ ]*\).*/\1/p' |
+    sed -e 's/^G:\\\.\\//' -e 's/^G:\\//' -e 's/\\/\//g' | sort -u | head -5)
+if [ -n "$short" ]; then
+    echo "the game read past the end of these files: your copy of them is cut short, so what they hold never loads:"
+    printf '%s\n' "$short" | sed 's/^/  /'
+    echo "  check every file with: python3 tools/check_game_files.py   (then copy the ones it names again from the original)"
+fi
 case $rc in
     0) ;;
     3) echo "stopped: GPU error (the run ends at the first one). Log: $log" ;;
