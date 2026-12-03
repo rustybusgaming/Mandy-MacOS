@@ -21,6 +21,10 @@
 #   paces at 16,667 us (LEONIDA_FRAME_INTERVAL_US); unlocked hands frame events out at once and presents without
 #   waiting for the display (LEONIDA_PRESENT_UNCAP: the intro movie's frames then go out unevenly). Only where the
 #   Mac keeps up: menus and loading screens; the world runs well below 30 today.
+# --pop-in (or PLAY_POP_IN=1): a draw whose pipeline is still compiling is skipped instead of waited for
+#   (GTA6RT_METAL_DRAW_WAIT=0): the world keeps moving and things appear once their pipeline is ready, instead of
+#   freezing. Compute passes still wait. Experimental: skipping both broke world entry in 5 of 5 developer runs
+#   (d3d12_metal/STATUS.md, round 16); skipping draws alone was not measured. Off by default.
 # --run-dir DIR: writable state (saves, settings, pipeline archive, logs); default run/play in this checkout.
 # --import-saves DIR: import a save set first (host/tools/s3_import_saves.py) into the run dir.
 # --force: start on a Mac with less than 24 GB of memory (untested; likely to end on the guards).
@@ -37,7 +41,7 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 port="$(cd "$here/.." && pwd)"
 
-gpu=metal; dry=0; force=0; run_dir="${PLAY_RUN_DIR:-}"; import=""; pass=(); upscaler="${PLAY_UPSCALER:-}"; fps="${PLAY_FPS:-}"
+gpu=metal; dry=0; force=0; run_dir="${PLAY_RUN_DIR:-}"; import=""; pass=(); upscaler="${PLAY_UPSCALER:-}"; fps="${PLAY_FPS:-}"; pop_in="${PLAY_POP_IN:-0}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --vulkan) gpu=vulkan ;;
@@ -48,7 +52,8 @@ while [ $# -gt 0 ]; do
         --import-saves) import="$2"; shift ;;
         --upscaler) upscaler="$2"; shift ;;
         --fps) fps="$2"; shift ;;
-        -h|--help) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --pop-in) pop_in=1 ;;
+        -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         --) shift; pass+=("$@"); break ;;
         *) pass+=("$1") ;;
     esac
@@ -225,6 +230,7 @@ if [ "$gpu" = metal ]; then
         fsr4) setenv GTA6RT_UPSCALER fsr4 ;;
         *) fail "--upscaler is temporal, spatial, bilinear or fsr4, not $upscaler" ;;
     esac
+    [ "$pop_in" = 1 ] && setenv GTA6RT_METAL_DRAW_WAIT 0
     unset GTA6RT_METAL_GPU_ERRORS
     [ "${PLAY_METAL_POOL:-1}" = 0 ] && setenv GTA6RT_METAL_TITLE_POOL 0
 fi
