@@ -274,7 +274,13 @@ echo "starting on Metal (footprint cap $GTA6RT_METAL_FOOTPRINT_CAP_MB MiB, wired
 echo "  The window stays black for 15-40 s while it boots, then the menus."
 echo "  In the world: about 2 frames/s; parts of the frame are missing until every pipeline is ready."
 echo "  Keyboard: W/A/S/D move, I/J/K/L camera, Space/Return = A, Backspace = B, Escape = pause; GTA6RT_MOUSE=on for the mouse."
-echo "  Frame rate: $(case "${fps:-30}" in 60) echo "paced at 60 (the game asks for 30)" ;; 30) echo "30, the game's own (--fps 60 or unlocked)" ;; *) echo "unlocked" ;; esac); the world runs below that today."
+# (no case inside $( ): macOS's bash 3.2 cannot parse its patterns' closing parentheses there)
+case "${fps:-30}" in
+    60) fps_note="paced at 60 (the game asks for 30)" ;;
+    30) fps_note="30, the game's own (--fps 60 or unlocked)" ;;
+    *) fps_note="unlocked" ;;
+esac
+echo "  Frame rate: $fps_note; the world runs below that today."
 echo "  Upscaler: ${GTA6RT_UPSCALER:-metalfx-temporal}$([ "${GTA6RT_UPSCALER:-}" = fsr4 ] || echo "; Fn+F3 in the game: temporal, spatial, bilinear"). Ray tracing: off on the Metal path."
 [ -n "$air_note" ] && echo "  $air_note"
 
