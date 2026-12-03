@@ -130,7 +130,9 @@ tools/play.sh             # native Metal path
 tools/play.sh --dry-run   # the checks, guards, environment and command, without starting
 ```
 
-The window stays black for 15-40 s while it boots. Keyboard: W/A/S/D move, I/J/K/L camera, Space or Return = A,
+The window stays black for 15-40 s while it boots. The launcher hands the game setup's translated shaders
+(`LEONIDA_SHADERS`, the corpus stage's `shaders/spirv`) and refuses to start without them: without them the game
+runs, but every pipeline is refused and nothing is drawn (the log's last lines say `draws 0 (… skipped)`). Keyboard: W/A/S/D move, I/J/K/L camera, Space or Return = A,
 Backspace = B, Escape = pause, arrows = D-pad; a controller works too; `GTA6RT_MOUSE=on` for mouse look. The overlay
 shows frame time and memory (F1 cycles it, F2 hides it). State, saves and logs go to `run/play` (`--run-dir`).
 
