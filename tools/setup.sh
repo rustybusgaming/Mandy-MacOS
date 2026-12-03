@@ -820,6 +820,23 @@ EOF
     run "$prep" --manifest "$m" --catalog "$port/build/pc7/catalog-setup.tsv" --archive-dir "$a" --jobs "$pjobs" --title-jobs 1
     run cp "$m" "$a/pcache-tier.txt"
     note "the catalog has every overlay of the defaults manifest, so this tier holds the pipelines its other tier lines add in a workspace"
+    # Built from a play session's manifest, the tier now holds every pipeline that session's own archive does (the
+    # manifest records each first use), and the game opens both at start: each copy is read, hashed and held, so the
+    # doubled set grew every session (a MacBook Air: 1.84 GB opened in 38 s). The session archive's shards move into a
+    # subfolder the game does not open; its manifest and cold list stay, and the next session starts a fresh archive.
+    local ra; ra="$(dirname "$src")"
+    if [ "$src" = "${PLAY_RUN_DIR:-$port/run/play}/metal-archive/pcache-manifest.txt" ] && [ "$sample" = 0 ]; then
+        local old="$ra/superseded-$(date +%Y%m%d-%H%M%S)" f n=0
+        if [ "$dry" = 1 ]; then
+            note "moves $ra/gta6rt-*.metalarchive (and their .key files) into $old: the tier holds them now"
+        else
+            for f in "$ra"/gta6rt-*.metalarchive "$ra"/gta6rt-*.metalarchive.key; do
+                [ -e "$f" ] || continue
+                mkdir -p "$old" && mv "$f" "$old/" && n=$((n + 1))
+            done
+            [ "$n" -gt 0 ] && say "  moved $n session archive files into $old (the tier holds their pipelines; delete it when the next session runs well)"
+        fi
+    fi
 }
 
 st_rehash() {
