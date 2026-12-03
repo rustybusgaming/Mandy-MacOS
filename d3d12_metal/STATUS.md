@@ -56,6 +56,23 @@ stand-ins for the Mach declarations); `metal_context.cpp`'s one error there is t
   the compressor already held 8,199 MiB in 3,918 MiB, and as the game grew (free memory 74-177 MiB from the landing
   prompt on) macOS compressed more of them. The three runs began with 2,024, 3,638 and 3,918 MiB compressed and
   ended at 6,818, 7,990 and 8,355. The guard value is the kernel panic's evidence (mtl_memory.mm) and is unchanged.
+- **Fourth run (M, same Mac, after `tools/setup.sh --only tier` built the 328 recorded pipelines in 11 s):** world at
+  145.0 s (169.2 and 231.6 before), 15.4 frames/s at world+5 s, then 0 from world+15 s to the end of the log at
+  world+120 s. The tier was read (328 pipelines, all known), and 217 of the world's first uses came from an archive.
+  But the session went further, and 475 first uses met about 130 new `library/lib_cs_*` compute pipelines at once:
+  67 compiled cold by world+60 s, compile time 159.2 s in all, 3 running at a time, 43 still queued at the end.
+  A replay wait reached 39.6 s for one pipeline (`lib_cs_00962`), and a first use 111 s from use to ready.
+- **compute-tier (setup stage, new):** a compute pipeline here is its kernel and threadgroup size only (port/metal
+  `MetalComputePipeline::build`: `computeFunction`, `maxTotalThreadsPerThreadgroup`), so it can be built without a
+  recording. `tools/setup/compute_specs.py` writes a `prepare_shaders --specs` line per `cs` entry of the
+  translator's `library/index.json` (`world<TAB>C cs=library/<name>@- th=x.y.z`). Kernels over 32 KiB of threadgroup
+  memory or 1,024 threads are left out, as the layer refuses them. Checked here: the lines are byte for byte what
+  `cache/src/codec.cpp`'s `encode` gives and decode back (codec compiled with clang 18). The stage builds them into
+  `build/pc7/arch-world`'s shards only: no `pcache-tier.txt` entry, so the game looks them up at first use and never
+  prebuilds them. It runs at the user-initiated QoS (`GTA6RT_METAL_COMPILE_QOS_BACKGROUND`, the game closed;
+  prepare_shaders waits while a gta6rt runs) with the setup's prepare jobs (8 on the Air). Estimate (I): about 2,700
+  kernels at about 6 s each cold (the world tier's 2,121 pipelines in 70 min at 3 jobs), 45 min-1.5 h, about 1 GiB of
+  shards; opening the shards adds a few seconds at start (2.5 GB took 7.7-8.9 s, round 8). Not built or run on a Mac.
 - **Launcher (tools/play.sh):** with 1.5 GiB (scaled) or more compressed before the start, it warns and names the
   apps holding the most memory by `top`'s count (compressed pages included; a browser's helpers summed; kernel_task
   and WindowServer left out); exit 6 now gets its own message with the same list.
