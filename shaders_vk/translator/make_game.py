@@ -2042,44 +2042,67 @@ def _stop_procs(procs: list) -> None:
             pass
 
 
+# Shards the translation is cut into, independent of --jobs: small slices handed to --jobs workers as each worker
+# finishes one, so cores of different speeds (Apple silicon's efficiency cores run about half as fast) and slices of
+# different cost all finish close together, instead of the whole stage waiting for the slowest of --jobs fixed
+# slices. A fixed count also lets a run resume after --jobs changes. Each shard is one rdna2spirv.py process (about a
+# second of start-up), so 128 shards cost a few minutes of CPU over a translation of hours.
+TRANSLATE_SHARDS = 128
+
+
 def translate(disasm: str, spirv: str, jobs: int, emulate: bool = False,
               fallbacks: tuple[str, ...] = ()) -> None:
-    """rdna2spirv.py runs on one core: start one --shard per job side by side, then merge their index parts.
+    """rdna2spirv.py runs on one core: TRANSLATE_SHARDS --shard runs through a pool of `jobs` workers, then merge
+    their index parts.
 
     A shard publishes shard<i>.json and then index.part<i>.json. Both are needed to reuse it. A run stopped
-    part-way, or during the merge, keeps those parts when it resumes with the same --jobs, wave64 mode, fallback
-    flags and translator source, and starts only the shards that have none. shaders() drops the plan whenever an
-    earlier step reruns."""
+    part-way, or during the merge, keeps those parts when it resumes with the same shard count, wave64 mode, fallback
+    flags and translator source, and starts only the shards that have none; a run stopped under an older plan (one
+    shard per job) resumes with that plan's shard count, whatever --jobs is now. The plan's "jobs" key is the shard
+    count (rdna2spirv.py --merge reads it as such). shaders() drops the plan whenever an earlier step reruns."""
     os.makedirs(spirv, exist_ok=True)
     plan_path = os.path.join(spirv, SHARD_PLAN)
-    plan = {"jobs": jobs, "wave64_emulate": bool(emulate), "fallbacks": list(fallbacks),
-            "translator": translator_digest()}
+    base = {"wave64_emulate": bool(emulate), "fallbacks": list(fallbacks), "translator": translator_digest()}
+
+    def finished(i: int) -> bool:
+        return (os.path.isfile(os.path.join(spirv, f"index.part{i}.json"))
+                and os.path.isfile(os.path.join(spirv, f"shard{i}.json")))
+
+    shards = max(TRANSLATE_SHARDS, jobs)
+    try:
+        with open(plan_path, encoding="utf-8") as f:
+            old = json.load(f)
+        old_shards = old.get("jobs") if isinstance(old, dict) else None
+        if (type(old_shards) is int and old_shards >= 1 and all(old.get(k) == v for k, v in base.items())
+                and any(finished(i) for i in range(old_shards))):
+            shards = old_shards   # resume the shards a stopped run left, under its own count
+    except (OSError, ValueError):
+        pass
+    plan = {"jobs": shards, **base}
     try:
         with open(plan_path, encoding="utf-8") as f:
             same = json.load(f) == plan
     except (OSError, ValueError):
         same = False
     if not same:
-        # Parts from another --jobs would be merged in too, and parts from another mode, flags or translator are
-        # wrong. They go before the new plan is written: a stop in between must not leave old parts under a new plan.
+        # Parts from another shard count would be merged in too, and parts from another mode, flags or translator
+        # are wrong. They go before the new plan is written: a stop in between must not leave old parts under a new
+        # plan.
         for f in os.listdir(spirv):
             if (f.startswith("index.part") and f.endswith(".json")) or re.fullmatch(r"shard\d+\.json", f):
                 os.remove(os.path.join(spirv, f))
         with open(plan_path, "w", encoding="utf-8", newline="\n") as f:
             json.dump(plan, f)
-    todo = [
-        i for i in range(jobs)
-        if not (os.path.isfile(os.path.join(spirv, f"index.part{i}.json"))
-                and os.path.isfile(os.path.join(spirv, f"shard{i}.json")))
-    ]
-    if len(todo) < jobs:
-        log(f"  keeping {jobs - len(todo)} of {jobs} shards finished by the run before")
+    todo = [i for i in range(shards) if not finished(i)]
+    if len(todo) < shards:
+        log(f"  keeping {shards - len(todo)} of {shards} shards finished by the run before")
+    workers = max(1, min(jobs, len(todo)))
     tool = os.path.join(TOOLS, "rdna2spirv.py")
     extra = ["--wave64-emulate"] if emulate else []
     extra.extend(fallbacks)
     if todo:
-        which = f"0..{jobs - 1}" if len(todo) == jobs else ",".join(str(i) for i in todo)
-        log(f"  rdna2spirv.py {disasm} --out {spirv} --shard {which}/{jobs}" + "".join(" " + e for e in extra))
+        log(f"  rdna2spirv.py {disasm} --out {spirv} --shard i/{shards} for {len(todo)} shards, {workers} at a time"
+            + "".join(" " + e for e in extra))
     # --no-asm: keep only the .spv modules; the .spvasm text would add ~35 GB for the corpus
     board = leonida_tui.current_board()
     stage = leonida_tui.current_stage()
@@ -2087,18 +2110,22 @@ def translate(disasm: str, spirv: str, jobs: int, emulate: bool = False,
     procs: dict[int, object] = {}
     pumps: dict[int, threading.Thread] = {}
     bad = []
-    try:
-        for i in todo:
-            procs[i] = subprocess.Popen(
-                [sys.executable, "-I", tool, disasm, "--out", spirv, "--shard", f"{i}/{jobs}",
-                 "--no-asm", *extra], **popen_kw)
+    pending = list(todo)
+
+    def start(i: int) -> None:
+        procs[i] = subprocess.Popen(
+            [sys.executable, "-I", tool, disasm, "--out", spirv, "--shard", f"{i}/{shards}",
+             "--no-asm", *extra], **popen_kw)
         if board is not None:
-            for i, p in procs.items():
-                t = threading.Thread(target=leonida_tui.pump_process, args=(p, stage, board), daemon=True)
-                pumps[i] = t
-                t.start()
-        progress = Progress("shaders: translate", jobs, every_s=10.0)
-        progress.set(jobs - len(todo), force=True)
+            t = threading.Thread(target=leonida_tui.pump_process, args=(procs[i], stage, board), daemon=True)
+            pumps[i] = t
+            t.start()
+
+    try:
+        progress = Progress("shaders: translate", shards, every_s=10.0)
+        progress.set(shards - len(todo), force=True)
+        while pending and len(procs) < workers:
+            start(pending.pop(0))
         while procs:
             for i, p in list(procs.items()):
                 code = p.poll()
@@ -2111,8 +2138,11 @@ def translate(disasm: str, spirv: str, jobs: int, emulate: bool = False,
                 if code != 0:
                     bad.append(f"shard {i} exited with {code}")
                 progress.tick(force=True)
+                # After a failure no new shard starts; the running ones finish so their parts can be kept.
+                if pending and not bad:
+                    start(pending.pop(0))
             if procs:
-                time.sleep(1.0)
+                time.sleep(0.5)
     except BaseException:
         _stop_procs(list(procs.values()))
         raise
