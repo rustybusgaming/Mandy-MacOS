@@ -145,7 +145,11 @@ The window stays black for 15-40 s while it boots. The launcher hands the game s
 (`LEONIDA_SHADERS`, the corpus stage's `shaders/spirv`) and refuses to start without them: without them the game
 runs, but every pipeline is refused and nothing is drawn (the log's last lines say `draws 0 (… skipped)`). Keyboard: W/A/S/D move, I/J/K/L camera, Space or Return = A,
 Backspace = B, Escape = pause, arrows = D-pad; a controller works too; `GTA6RT_MOUSE=on` for mouse look. The overlay
-shows frame time and memory (F1 cycles it, F2 hides it). State, saves and logs go to `run/play` (`--run-dir`).
+shows frame time and memory (F1 cycles it, F2 hides it). F3 switches the upscaler while the game runs: MetalFX
+temporal (the default), MetalFX spatial (no ghosting in motion), bilinear (a plain stretch, the least GPU time); the
+window's title shows the one in use. `--upscaler temporal|spatial|bilinear|fsr4` picks it at start (fsr4 is the
+game's own, and F3 does nothing under it). On a MacBook the F keys need Fn. Ray tracing is off on the Metal path:
+the layer reports none to the game. State, saves and logs go to `run/play` (`--run-dir`).
 
 On a MacBook Air the launcher switches to an Air mode by itself (`PLAY_AIR=1` or `PLAY_AIR=0` forces it on or off):
 the Series S console profile, which uses less memory and renders at a lower resolution, and a GPU command-buffer limit

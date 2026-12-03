@@ -20,9 +20,30 @@ void gta6rt_gameinput_mouse_motion(double dx, double dy_up);
 void gta6rt_gameinput_mouse_buttons(int left, int right);
 void gta6rt_gameinput_mouse_release(void);
 int gta6rt_gameinput_mouse_active(void);
+
+// F3: the D3D12-on-Metal layer's upscaler steps to its next mode (d3d12_metal/upscale/src/ffx_exports.cpp) and returns
+// its name. This weak stand-in is what a binary without that layer (the Vulkan host) links: null, nothing to switch.
+__attribute__((weak)) const char* gta6rt_d3d12_metal_upscaler_cycle(void) { return nullptr; }
 }
 
 namespace {
+
+constexpr unsigned short kKeyF3 = 0x63;  // kVK_F3
+
+// F3 (no modifier, not a repeat): the next upscaler mode, shown in the window's title (the log has it too).
+bool handle_upscaler_key(NSEvent* event) {
+    if (event.keyCode != kKeyF3 || event.isARepeat) return false;
+    const NSEventModifierFlags blocking = NSEventModifierFlagShift | NSEventModifierFlagControl |
+                                          NSEventModifierFlagOption | NSEventModifierFlagCommand;
+    if (event.modifierFlags & blocking) return false;
+    const char* mode = gta6rt_d3d12_metal_upscaler_cycle();
+    if (!mode) return false;
+    static NSString* base = nil;
+    NSWindow* w = event.window;
+    if (!base) base = [w.title copy] ?: @"";
+    w.title = [NSString stringWithFormat:@"%@%@upscaler: %s (F3 changes it)", base, base.length ? @" - " : @"", mode];
+    return true;
+}
 
 constexpr NSWindowStyleMask kHostStyle = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                                          NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
@@ -316,6 +337,7 @@ void install_app_once() {
                                          if (event.type == NSEventTypeKeyDown &&
                                              gta6rt_hud_handle_key(event.keyCode, event.modifierFlags, event.isARepeat))
                                              return nil;
+                                         if (event.type == NSEventTypeKeyDown && handle_upscaler_key(event)) return nil;
                                          if (event.type == NSEventTypeKeyDown && [NSApp.mainMenu performKeyEquivalent:event])
                                              return nil;
                                          if (event.modifierFlags & NSEventModifierFlagCommand) return event;

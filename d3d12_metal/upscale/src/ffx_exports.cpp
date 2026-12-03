@@ -52,6 +52,9 @@ std::array<Frame, 256> g_frames{};
 gpu::Device* g_device = nullptr;
 Mode g_mode = Mode::metalfx_temporal;
 Counters g_counters;
+// F3 (gta6rt_d3d12_metal_upscaler_cycle): the mode asked for, and how many times one was asked (written mode first).
+std::atomic<std::uint32_t> g_requested{std::uint32_t(Mode::metalfx_temporal)};
+std::atomic<std::uint64_t> g_request_generation{0};
 
 void once(std::atomic<bool>& flag, const char* fmt, auto... args) {
     if (!flag.exchange(true)) std::fprintf(stderr, fmt, args...);
@@ -350,6 +353,30 @@ void patch_loader() {
 
 Mode selected_mode() { return g_mode; }
 gpu::Device* stage_device() { return g_device; }
+Mode requested_mode(std::uint64_t* generation) {
+    *generation = g_request_generation.load(std::memory_order_acquire);
+    return Mode(g_requested.load(std::memory_order_relaxed));
+}
+
+// The host's modes in the order F3 steps through them: temporal (MetalFX, the default), spatial (MetalFX, no history:
+// no ghosting or smearing in motion), bilinear (a plain stretch: the least GPU time, the softest picture).
+const char* cycle_mode() {
+    if (g_mode == Mode::fsr4) {
+        std::fprintf(stderr, "[upscale] F3: the game's own FSR4 runs (GTA6RT_UPSCALER=fsr4); the upscaler is chosen at "
+                             "start there (tools/play.sh --upscaler)\n");
+        return "fsr4 (chosen at start)";
+    }
+    static std::mutex m;
+    std::lock_guard lock(m);
+    const Mode now = Mode(g_requested.load(std::memory_order_relaxed));
+    const Mode next = now == Mode::metalfx_temporal ? Mode::metalfx_spatial
+                      : now == Mode::metalfx_spatial ? Mode::bilinear
+                                                     : Mode::metalfx_temporal;
+    g_requested.store(std::uint32_t(next), std::memory_order_relaxed);
+    g_request_generation.fetch_add(1, std::memory_order_release);
+    std::fprintf(stderr, "[upscale] F3: %s from the next upscaled frame\n", mode_name(next));
+    return mode_name(next);
+}
 Counters& counters() { return g_counters; }
 std::uint64_t frames_upscaled() { return g_counters.ran.load(std::memory_order_relaxed); }
 
@@ -380,6 +407,7 @@ void install(gpu::Device& device) {
     std::call_once(flag, [&] {
         g_device = &device;
         g_mode = parse_mode();
+        g_requested.store(std::uint32_t(g_mode), std::memory_order_relaxed);
         if (g_mode == Mode::fsr4) {
             std::fprintf(stderr, "[upscale] GTA6RT_UPSCALER=fsr4: the title's FSR4 DLL runs (29 compute passes)\n");
             return;
@@ -389,3 +417,9 @@ void install(gpu::Device& device) {
 }
 
 }  // namespace gta6rt::upscale
+
+// F3 in the game's window (host/src/win/appkit_window.mm): the next host upscaler mode from the next upscaled frame
+// (metalfx-temporal -> metalfx-spatial -> bilinear -> ...), returned by name. Under GTA6RT_UPSCALER=fsr4 the game's
+// own upscaler runs and nothing changes. The name keeps the prelink's export pattern (gta6rt_d3d12_metal_*), and the
+// host has a weak stand-in returning null for a binary without this layer.
+extern "C" const char* gta6rt_d3d12_metal_upscaler_cycle(void) { return gta6rt::upscale::cycle_mode(); }

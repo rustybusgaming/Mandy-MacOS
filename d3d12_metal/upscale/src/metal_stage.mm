@@ -194,6 +194,21 @@ private:
             queue_.label = @"gta6rt upscale";
             current_ = selected_mode();
         }
+        // F3 (requested_mode): a new mode from this frame, its history started afresh.
+        bool switched = false;
+        {
+            std::uint64_t generation = 0;
+            const Mode want = requested_mode(&generation);
+            if (generation != request_generation_) {
+                request_generation_ = generation;
+                if (want != current_ && want != Mode::fsr4) {
+                    std::fprintf(stderr, "[upscale] frame %llu: %s -> %s (F3)\n",
+                                 static_cast<unsigned long long>(j.frame.id), mode_name(current_), mode_name(want));
+                    current_ = want;
+                    switched = true;
+                }
+            }
+        }
         MetalInputs in;
         in.color = j.color;
         in.depth = j.depth;
@@ -208,7 +223,7 @@ private:
         in.motion_scale_x = j.frame.motion_scale_x;
         in.motion_scale_y = j.frame.motion_scale_y;
         in.pre_exposure = j.frame.pre_exposure;
-        in.reset = j.frame.reset || j.frame.context != last_context_ || j.frame.id != last_frame_ + 1;
+        in.reset = j.frame.reset || j.frame.context != last_context_ || j.frame.id != last_frame_ + 1 || switched;
         in.depth_inverted = j.frame.create_flags & 8u;
         in.auto_exposure = j.frame.create_flags & 32u;
         in.hdr = j.frame.create_flags & 1u;
@@ -365,6 +380,7 @@ private:
     id<MTLCommandQueue> queue_ = nil;
     std::unique_ptr<MetalUpscaler> main_, bilinear_;
     Mode current_ = Mode::metalfx_temporal;
+    std::uint64_t request_generation_ = 0;  // requested_mode()'s count last acted on
     std::uint64_t last_context_ = 0, last_frame_ = 0;
     double budget_ms_ = 8.0;
     std::string dump_dir_;

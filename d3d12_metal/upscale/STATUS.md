@@ -7,6 +7,20 @@ Date 2026-11-26, 22:40-00:00. Host: Apple M4 Pro (24 GB), macOS 27.0, x86_64 tit
 `run/overlay` were never written). Load average 6-14 during the runs, 3-5 other workers alternating in the gta6rt
 slot. Measured = printed by a log, a tool or the harness; inferred = reasoning on top.
 
+## 2026-12-03, off-Mac: the host mode can change while the game runs (F3)
+
+Unbuilt and unrun on a Mac. `ffx_exports.cpp`: `gta6rt_d3d12_metal_upscaler_cycle()` (C, under the prelink's
+`gta6rt_d3d12_metal_*` export pattern) steps the requested mode metalfx-temporal -> metalfx-spatial -> bilinear and
+counts the requests. `requested_mode()` (stage.h) reads both, and `metal_stage.mm`'s `execute` switches `current_`
+at its next frame when the count moved, with that frame's `reset` set so the temporal history starts afresh
+(`upscaler()` already remade the MetalFX scaler when the mode changed). The fallback to bilinear after a refusal is
+kept until the next request. Under `GTA6RT_UPSCALER=fsr4` nothing changes: the game's own DLL runs and the host stage
+is not used. `host/src/win/appkit_window.mm` calls it on F3 (no modifier, no repeat) and shows the mode in the
+window's title. It has a weak stand-in returning null for the Vulkan host, which does not link this layer.
+`tools/play.sh --upscaler temporal|spatial|bilinear|fsr4` (`PLAY_UPSCALER`) sets `GTA6RT_UPSCALER` at start.
+Checked here: `ffx_exports.cpp` syntax-only with clang 18 and -Wall; play.sh's option on dry runs. The .mm files are
+not compiled here.
+
 ## Result
 
 - **FSR4 is replaced on the Metal path, by default.** At D3D12 device creation the five

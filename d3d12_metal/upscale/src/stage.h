@@ -11,6 +11,9 @@ namespace gta6rt::upscale {
 
 Mode selected_mode();
 gpu::Device* stage_device();
+// The mode asked for while the game runs (F3 in the game's window: gta6rt_d3d12_metal_upscaler_cycle) and a count of
+// the asks; the stage switches at its next frame when the count moved. Before any ask: selected_mode() and 0.
+Mode requested_mode(std::uint64_t* generation);
 
 // One ffxDispatch of the upscale effect, as the title described it (ResourceIds are the layer's, rt::d3d12::resource_id).
 struct Frame {

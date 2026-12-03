@@ -1,5 +1,6 @@
 #!/bin/bash
-# usage: tools/play.sh [--vulkan] [--dry-run] [--force] [--run-dir DIR] [--import-saves DIR] [-- extra gta6rt options]
+# usage: tools/play.sh [--vulkan] [--dry-run] [--force] [--upscaler MODE] [--run-dir DIR] [--import-saves DIR]
+#        [-- extra gta6rt options]
 # Starts the game in a window with sound, the overlay and keyboard/controller input. Quit with Cmd+Q.
 # Paths come from build/setup/config.sh (written by tools/setup.sh), or PLAY_CONFIG=FILE, and can be overridden with
 # PLAY_EXE, PLAY_PACKAGE, PLAY_METAL_BIN (never rebuilt) and PLAY_RUN_DIR.
@@ -12,6 +13,10 @@
 #   These fractions are the values used on a 24 GB Mac (14,848 / 13,312 / 9,728 / 8,192 / 15,360 MiB), scaled.
 # --vulkan: the Vulkan path (build/macos/gta6rt from the README build; needs GTA6RT_VK_DRIVER = an x86_64 MoltenVK
 #   dylib and LEONIDA_SHADERS = a translated corpus for Apple Vulkan drivers). It does not draw the world.
+# --upscaler MODE (or PLAY_UPSCALER): temporal (MetalFX temporal, the default), spatial (MetalFX, no history: no
+#   ghosting in motion), bilinear (a plain stretch: the least GPU time, the softest), fsr4 (the game's own FSR4 on
+#   the GPU, 29 compute passes). In the game Fn+F3 steps through temporal, spatial and bilinear (not under fsr4).
+#   Ray tracing is off on the Metal path: it reports no ray tracing to the game, and drops the few builds asked for.
 # --run-dir DIR: writable state (saves, settings, pipeline archive, logs); default run/play in this checkout.
 # --import-saves DIR: import a save set first (host/tools/s3_import_saves.py) into the run dir.
 # --force: start on a Mac with less than 24 GB of memory (untested; likely to end on the guards).
@@ -28,7 +33,7 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 port="$(cd "$here/.." && pwd)"
 
-gpu=metal; dry=0; force=0; run_dir="${PLAY_RUN_DIR:-}"; import=""; pass=()
+gpu=metal; dry=0; force=0; run_dir="${PLAY_RUN_DIR:-}"; import=""; pass=(); upscaler="${PLAY_UPSCALER:-}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --vulkan) gpu=vulkan ;;
@@ -37,7 +42,8 @@ while [ $# -gt 0 ]; do
         --force) force=1 ;;
         --run-dir) run_dir="$2"; shift ;;
         --import-saves) import="$2"; shift ;;
-        -h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --upscaler) upscaler="$2"; shift ;;
+        -h|--help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         --) shift; pass+=("$@"); break ;;
         *) pass+=("$1") ;;
     esac
@@ -198,6 +204,15 @@ if [ "$gpu" = metal ]; then
     setenv GTA6RT_METAL_FOOTPRINT_CAP_MB "${GTA6RT_METAL_FOOTPRINT_CAP_MB:-$cap}"
     setenv GTA6RT_METAL_CB_ABORT_MS "${GTA6RT_METAL_CB_ABORT_MS:-$cb_default}"
     setenv GTA6RT_METAL_ARCHIVE_DIR "${GTA6RT_METAL_ARCHIVE_DIR:-$run_dir/metal-archive}"
+    # The upscaler (d3d12_metal/upscale: GTA6RT_UPSCALER); Fn+F3 in the game steps through the host's three modes.
+    case "${upscaler:-}" in
+        '') ;;
+        temporal|metalfx-temporal) setenv GTA6RT_UPSCALER metalfx-temporal ;;
+        spatial|metalfx-spatial) setenv GTA6RT_UPSCALER metalfx-spatial ;;
+        bilinear|off|none) setenv GTA6RT_UPSCALER bilinear ;;
+        fsr4) setenv GTA6RT_UPSCALER fsr4 ;;
+        *) fail "--upscaler is temporal, spatial, bilinear or fsr4, not $upscaler" ;;
+    esac
     unset GTA6RT_METAL_GPU_ERRORS
     [ "${PLAY_METAL_POOL:-1}" = 0 ] && setenv GTA6RT_METAL_TITLE_POOL 0
 fi
@@ -247,6 +262,7 @@ echo "starting on Metal (footprint cap $GTA6RT_METAL_FOOTPRINT_CAP_MB MiB, wired
 echo "  The window stays black for 15-40 s while it boots, then the menus."
 echo "  In the world: about 2 frames/s; parts of the frame are missing until every pipeline is ready."
 echo "  Keyboard: W/A/S/D move, I/J/K/L camera, Space/Return = A, Backspace = B, Escape = pause; GTA6RT_MOUSE=on for the mouse."
+echo "  Upscaler: ${GTA6RT_UPSCALER:-metalfx-temporal}$([ "${GTA6RT_UPSCALER:-}" = fsr4 ] || echo "; Fn+F3 in the game: temporal, spatial, bilinear"). Ray tracing: off on the Metal path."
 [ -n "$air_note" ] && echo "  $air_note"
 
 # The Mac's thermal state (NSProcessInfo: 0 nominal, 1 fair, 2 serious, 3 critical) from a five-line helper built once
