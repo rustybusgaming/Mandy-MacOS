@@ -104,6 +104,13 @@ if [ -n "$minos" ] && ver_lt "$os" "$minos"; then
 fi
 if [ "$gpu" = metal ]; then
     [ -f "$source_root/build/shaderc_msl/runs/main/manifest.tsv" ] || fail "no shader store at $source_root/build/shaderc_msl: run tools/setup.sh"
+    # The Metal path creates every pipeline through the translator's index (portable/src/shader_library.h), which it
+    # reads from LEONIDA_SHADERS. The host's own default is a developer folder setup never makes
+    # (build/shaders_vk/apple/spirv), so without this every pipeline is refused, nothing is drawn and the window stays
+    # black while the game runs behind it.
+    shaders="${LEONIDA_SHADERS:-${SPIRV_CFG:-$source_root/build/shaders_vk/apple/spirv}}"
+    [ -f "$shaders/index.json" ] || fail "no translated shaders at $shaders (no index.json): every pipeline would be refused and the window would stay black. Run tools/setup.sh (its corpus stage), or set LEONIDA_SHADERS to <work>/shaders/spirv"
+    [ -f "$shaders/native_hashes.txt" ] || warn "no native_hashes.txt in $shaders: the game's native pipelines are refused and parts of the frame stay empty; tools/setup.sh --only corpus writes it"
     [ -d "$source_root/build/pc7/arch-world" ] || warn "no pipeline tier ($source_root/build/pc7/arch-world): the world stays dark while its pipelines compile, a minute or more"
 else
     [ -n "${GTA6RT_VK_DRIVER:-}" ] || fail "--vulkan needs GTA6RT_VK_DRIVER (an x86_64 MoltenVK libMoltenVK.dylib)"
@@ -139,6 +146,7 @@ setenv GTA6RT_SOURCE_ROOT "$source_root"
 setenv GTA6RT_AUDIO "${GTA6RT_AUDIO:-on}"
 setenv LEONIDA_SAVE_DIR "$run_dir/saves"
 [ -n "$SPIRV_CFG" ] && [ -z "${GTA6RT_METAL_SPIRV:-}" ] && setenv GTA6RT_METAL_SPIRV "$SPIRV_CFG"
+[ "$gpu" = metal ] && [ -z "${LEONIDA_SHADERS:-}" ] && setenv LEONIDA_SHADERS "$shaders"
 [ -n "$HISTORY_CFG" ] && [ -f "$HISTORY_CFG" ] && [ -z "${LEONIDA_DSTORAGE_HISTORY:-}" ] && setenv LEONIDA_DSTORAGE_HISTORY "$HISTORY_CFG"
 cmd=("$bin" --exe "$exe" --package "$package" --run-dir "$run_dir" --trace=0 --hud "${GTA6RT_HUD:-min}" --memory-report 30 "${pass[@]}")
 [ ${#air_args[@]} -gt 0 ] && cmd+=("${air_args[@]}")
