@@ -108,6 +108,7 @@ struct State {
     bool movie = false;
     double quiet_until = 0, quiet_s = 10;
     double world_t0 = 0, world_next = 0;
+    bool archives_released = false;  // GTA6RT_METAL_ARCHIVE_RELEASE_S
     std::uint64_t world_skips0 = 0, world_first_uses0 = 0, world_ready0 = 0, world_waits0 = 0;
     double world_wait_longest = 0;
     std::string world_wait_label;
@@ -600,6 +601,27 @@ void monitor_main() {
                      s.world_wait_label.empty() ? "-" : s.world_wait_label.c_str(), (unsigned long long)q.running,
                      (unsigned long long)(q.queued[0] + q.queued[1] + q.queued[2]),
                      (unsigned long long)(skips - s.world_skips0));
+        }
+        // GTA6RT_METAL_ARCHIVE_RELEASE_S=N (0 or unset: never): N s into the world, the archive shards are released.
+        // Opened, they cost about their size in memory (a MacBook Air: malloc in use 0.8 GiB with 88 MB of shards, 2.4
+        // with 1.8 GB), and by then the world's first uses have been served from them. Later first uses of recorded
+        // pipelines compile instead.
+        {
+            static const double release_s = [] {
+                const char* v = std::getenv("GTA6RT_METAL_ARCHIVE_RELEASE_S");
+                return v && *v ? std::atof(v) : 0.0;
+            }();
+            if (release_s > 0 && !s.archives_released && s.world_t0 > 0 && s.cfg.device &&
+                process_age_s() - s.world_t0 >= release_s) {
+                s.archives_released = true;
+                gpu::Device* device = s.cfg.device;
+                lock.unlock();
+                const std::size_t n = gta6rt::metal::release_pipeline_archives(device);
+                lock.lock();
+                log_line("world+%.0fs: %zu archive shards released (GTA6RT_METAL_ARCHIVE_RELEASE_S); later first uses "
+                         "compile (the memory report every 30 s shows what it freed)",
+                         process_age_s() - s.world_t0, n);
+            }
         }
         if (tick % 3000 == 0) log_line("%s", report_locked(s).c_str());
         // A burst of new pipelines (the world's first seconds) is written at once, not at the next 20 s flush: runs

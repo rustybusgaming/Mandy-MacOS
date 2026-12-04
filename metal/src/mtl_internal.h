@@ -964,6 +964,7 @@ private:
 public:
     void set_archive_tag(const std::string& tag);
     void set_compile_limits(std::uint32_t active, std::uint32_t background) { compiler_.set_limits(active, background); }
+    std::size_t release_archive_shards();
     // set_debug_buffer (metal_backend.h): set before the first command list is encoded, never changed after.
     void set_debug_buffer(id<MTLBuffer> buffer) { debug_buffer_ = buffer; }
     id<MTLBuffer> debug_buffer() const { return debug_buffer_; }

@@ -32,6 +32,10 @@
 #   Info.plist marks it a game (LSApplicationCategoryType games, GCSupportsGameMode), so macOS gives it Game Mode
 #   when its window is full screen (Fn+F11 or Ctrl+Cmd+F): the game gets the CPU and GPU first, and background tasks
 #   and Bluetooth latency are cut. The copy is refreshed when the binary is rebuilt. Metal path only.
+# --release-cache S (or PLAY_RELEASE_CACHE): S seconds into the world the pipeline cache is released from memory
+#   (GTA6RT_METAL_ARCHIVE_RELEASE_S). Opened, it costs about its size in memory (1.6 GB of cache: about 2 GB),
+#   which pushes a 24 GB Mac to the memory stop; by then the world's opening pipelines came from it. Recorded
+#   pipelines first used later compile again (a pause). 60 is a fair start. Not measured.
 # --run-dir DIR: writable state (saves, settings, pipeline archive, logs); default run/play in this checkout.
 # --import-saves DIR: import a save set first (host/tools/s3_import_saves.py) into the run dir.
 # --force: start on a Mac with less than 24 GB of memory (untested; likely to end on the guards).
@@ -48,7 +52,7 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 port="$(cd "$here/.." && pwd)"
 
-gpu=metal; dry=0; force=0; run_dir="${PLAY_RUN_DIR:-}"; import=""; pass=(); upscaler="${PLAY_UPSCALER:-}"; fps="${PLAY_FPS:-}"; pop_in="${PLAY_POP_IN:-0}"; compile_threads="${PLAY_COMPILE_THREADS:-}"; game_mode="${PLAY_GAME_MODE:-0}"
+gpu=metal; dry=0; force=0; run_dir="${PLAY_RUN_DIR:-}"; import=""; pass=(); upscaler="${PLAY_UPSCALER:-}"; fps="${PLAY_FPS:-}"; pop_in="${PLAY_POP_IN:-0}"; compile_threads="${PLAY_COMPILE_THREADS:-}"; game_mode="${PLAY_GAME_MODE:-0}"; release_cache="${PLAY_RELEASE_CACHE:-}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --vulkan) gpu=vulkan ;;
@@ -62,7 +66,8 @@ while [ $# -gt 0 ]; do
         --pop-in) pop_in=1 ;;
         --compile-threads) compile_threads="$2"; shift ;;
         --game-mode) game_mode=1 ;;
-        -h|--help) sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --release-cache) release_cache="$2"; shift ;;
+        -h|--help) sed -n '2,51p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         --) shift; pass+=("$@"); break ;;
         *) pass+=("$1") ;;
     esac
@@ -276,6 +281,11 @@ if [ "$gpu" = metal ]; then
         *) fail "--upscaler is temporal, spatial, bilinear or fsr4, not $upscaler" ;;
     esac
     [ "$pop_in" = 1 ] && setenv GTA6RT_METAL_DRAW_WAIT 0
+    case "${release_cache:-}" in
+        '') ;;
+        *[!0-9]*) fail "--release-cache takes seconds (a number), not $release_cache" ;;
+        *) setenv GTA6RT_METAL_ARCHIVE_RELEASE_S "$release_cache" ;;
+    esac
     case "${compile_threads:-}" in
         '') ;;
         [1-8]) setenv GTA6RT_METAL_COMPILE_THREADS "$compile_threads" ;;

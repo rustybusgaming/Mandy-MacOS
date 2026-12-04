@@ -26,6 +26,10 @@ std::unique_ptr<gpu::Device> create_device(const DeviceOptions& options = {});
 bool set_compile_limits(gpu::Device* device, std::uint32_t active, std::uint32_t background);
 // Name part of the shards the next flushes write (for example a title phase).
 bool set_pipeline_cache_tag(gpu::Device* device, const std::string& tag);
+// Releases the archive shards opened at start and sealed since: later lookups miss them (a pipeline not built yet
+// compiles, or comes from Metal's own cache) and their memory is Metal's to free. New pipelines still go to the
+// writable shard and are flushed as before. Returns the shards released; 0 for another backend.
+std::size_t release_pipeline_archives(gpu::Device* device);
 
 // A window whose content view is a CAMetalLayer, for tests and for hosts without their own window layer.
 // Created on the main thread; visible=false gives a layer without a window.

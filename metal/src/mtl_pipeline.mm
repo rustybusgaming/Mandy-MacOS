@@ -1658,6 +1658,23 @@ std::unique_ptr<gpu::MeshPipeline> MetalDevice::create_mesh_pipeline(const MeshP
     return p;
 }
 
+// The read shards out of every later lookup (archive_lookup_locked); an archive_build already running keeps its own
+// NSArray of them until it returns. ARC releases them when the last reference goes.
+std::size_t MetalDevice::release_archive_shards() {
+    std::lock_guard add_lock(archive_add_mutex_);
+    std::lock_guard lock(archive_mutex_);
+    const std::size_t n = archive_shards_.size();
+    archive_shards_.clear();
+    archive_files_.clear();
+    archive_stats_.shards = 0;
+    return n;
+}
+
+std::size_t release_pipeline_archives(gpu::Device* device) {
+    auto* d = dynamic_cast<MetalDevice*>(device);
+    return d ? d->release_archive_shards() : 0;
+}
+
 bool set_compile_limits(gpu::Device* device, std::uint32_t active, std::uint32_t background) {
     auto* d = dynamic_cast<MetalDevice*>(device);
     if (!d) return false;
