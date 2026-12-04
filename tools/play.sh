@@ -405,7 +405,7 @@ trap 'kill -9 $pid 2>/dev/null' INT TERM HUP
     done
 ) &
 guard=$!
-wait $pid
+wait $pid 2>/dev/null  # a guard's kill -9 would print "Killed: 9" here; the guard says why itself
 rc=$?
 kill $guard 2>/dev/null
 wait $guard 2>/dev/null
