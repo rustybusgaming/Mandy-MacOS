@@ -36,6 +36,9 @@
 #   (GTA6RT_METAL_ARCHIVE_RELEASE_S). Opened, it costs about its size in memory (1.6 GB of cache: about 2 GB),
 #   which pushes a 24 GB Mac to the memory stop; by then the world's opening pipelines came from it. Recorded
 #   pipelines first used later compile again (a pause). 60 is a fair start. Not measured.
+# --quit-apps (or PLAY_QUIT_APPS=ask|yes): before the start, lists the apps from /Applications holding the most
+#   memory (a browser's helpers counted with it) and quits them (asks first unless =yes; each app can still ask
+#   to save). Their memory counts in the wired + compressed stop that ends most runs.
 # --run-dir DIR: writable state (saves, settings, pipeline archive, logs); default run/play in this checkout.
 # --import-saves DIR: import a save set first (host/tools/s3_import_saves.py) into the run dir.
 # --force: start on a Mac with less than 24 GB of memory (untested; likely to end on the guards).
@@ -52,7 +55,7 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 port="$(cd "$here/.." && pwd)"
 
-gpu=metal; dry=0; force=0; run_dir="${PLAY_RUN_DIR:-}"; import=""; pass=(); upscaler="${PLAY_UPSCALER:-}"; fps="${PLAY_FPS:-}"; pop_in="${PLAY_POP_IN:-0}"; compile_threads="${PLAY_COMPILE_THREADS:-}"; game_mode="${PLAY_GAME_MODE:-0}"; release_cache="${PLAY_RELEASE_CACHE:-}"
+gpu=metal; dry=0; force=0; run_dir="${PLAY_RUN_DIR:-}"; import=""; pass=(); upscaler="${PLAY_UPSCALER:-}"; fps="${PLAY_FPS:-}"; pop_in="${PLAY_POP_IN:-0}"; compile_threads="${PLAY_COMPILE_THREADS:-}"; game_mode="${PLAY_GAME_MODE:-0}"; release_cache="${PLAY_RELEASE_CACHE:-}"; quit_apps="${PLAY_QUIT_APPS:-}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --vulkan) gpu=vulkan ;;
@@ -67,7 +70,8 @@ while [ $# -gt 0 ]; do
         --compile-threads) compile_threads="$2"; shift ;;
         --game-mode) game_mode=1 ;;
         --release-cache) release_cache="$2"; shift ;;
-        -h|--help) sed -n '2,51p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --quit-apps) quit_apps=ask ;;
+        -h|--help) sed -n '2,54p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         --) shift; pass+=("$@"); break ;;
         *) pass+=("$1") ;;
     esac
@@ -257,6 +261,39 @@ list_apps() { top_apps | while IFS=$'\t' read -r mib name; do printf '    %s: %s
 # The machine guard (wired + compressed, here and the backend's GTA6RT_METAL_MACHINE_GUARD_MB) counts the whole Mac,
 # and as the game loads macOS squeezes other apps' memory into the compressor: on a MacBook Air with 2.0-3.9 GB
 # compressed before the start, wired + compressed reached 15 GB in the story load or the world's first minutes.
+# The user's apps (bundles under /Applications or ~/Applications) by resident memory, "MiB<TAB>name", largest first;
+# a process inside another app's bundle (a browser's helpers) counts for the outermost app. Terminal apps and this
+# game's own bundle are left out.
+user_apps() {
+    ps -axo rss=,comm= 2>/dev/null | awk '
+        {
+            rss = $1; $1 = ""; path = substr($0, 2)
+            if (path !~ "^(/Applications/|/Users/[^/]+/Applications/)") next
+            if (!match(path, /\/[^\/]+\.app\//)) next
+            name = substr(path, RSTART + 1, RLENGTH - 6)
+            if (name ~ /^(Terminal|iTerm|iTerm2|Ghostty|Warp|Alacritty|kitty|WezTerm|VIa)$/) next
+            sum[name] += rss
+        }
+        END {for (n in sum) if (sum[n] >= 200 * 1024) printf "%d\t%s\n", sum[n] / 1024, n}' | sort -rn | head -8
+}
+# --quit-apps: quit those apps (System Events' polite quit, so an app can still ask to save), asking first unless yes.
+quit_user_apps() {
+    local list name mib answer
+    list=$(user_apps)
+    [ -n "$list" ] || { echo "  no other app holds 200 MB or more"; return 0; }
+    echo "  apps holding memory the game needs:"
+    while IFS=$'\t' read -r mib name; do echo "    $name: $mib MB"; done <<<"$list"
+    if [ "$quit_apps" != yes ]; then
+        [ -t 0 ] || { echo "  (not asked: no terminal to answer in; PLAY_QUIT_APPS=yes quits without asking)"; return 0; }
+        printf '  quit them now? [y/N] '
+        read -r answer
+        case "$answer" in y|Y|yes|YES) ;; *) return 0 ;; esac
+    fi
+    while IFS=$'\t' read -r mib name; do
+        osascript -e "tell application \"$name\" to quit" >/dev/null 2>&1 && echo "  quit $name" || echo "  $name did not quit"
+    done <<<"$list"
+    sleep 3
+}
 memory_note() {
     local c
     c=$(compressed_mib)
@@ -334,6 +371,7 @@ fi
 
 w=$(wired_mib)
 [ "$w" -ge "$wired_start" ] && fail "the machine already has $w MiB of wired memory (the run is ended at $wired_stop MiB); close other heavy apps first"
+case "${quit_apps:-}" in ask|yes) quit_user_apps ;; ''|no|0) ;; *) fail "PLAY_QUIT_APPS is ask or yes, not $quit_apps" ;; esac
 memory_note
 mkdir -p "$GTA6RT_METAL_ARCHIVE_DIR"
 echo "starting on Metal (footprint cap $GTA6RT_METAL_FOOTPRINT_CAP_MB MiB, wired stop $wired_stop MiB). Log: $log"
